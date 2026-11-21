@@ -198,6 +198,10 @@ in the log and therefore in the RE console widget.
   completed plans to JSONL run files via `_find_run_file_for_entry`, and appends
   entries to `<exp_dir>/plans_log.jsonl`.
 
+## Queue list — move up/down (experiments_tab.py)
+
+▲/▼ buttons (next to Remove), Alt+Up/Alt+Down on the list, and *Move up/down* in the context menu call `_step_selected(±1)`. `_plan_step_moves(uids, selected, delta)` (pure) returns `[(uid, new_index)]`, processed from the leading edge so a selected block moves as a block and items already at the top/bottom stay; each move is a `worker.move_item(uid, index)` (same API as drag-reorder). Disabled while loop mode is active; sets `_needs_renumber`.
+
 ## Queue Manager — history list
 
 `queue_manager.py` — `QueueManager`:

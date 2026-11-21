@@ -25,7 +25,11 @@ from qtpy.QtWidgets import (
     QMenu, QFrame, QCheckBox, QSpinBox, QProgressBar, QSizePolicy,
 )
 from qtpy.QtCore import Signal, Qt, QThread, QTimer, QFileSystemWatcher
-from qtpy.QtGui import QColor, QFont, QDesktopServices
+from qtpy.QtGui import QColor, QFont, QDesktopServices, QKeySequence
+try:
+    from qtpy.QtGui import QShortcut          # Qt6
+except ImportError:                           # Qt5
+    from qtpy.QtWidgets import QShortcut
 from qtpy.QtCore import QUrl
 
 from .config import (
@@ -1682,6 +1686,15 @@ class ExperimentsTab(QWidget):
         btn_add = self.btn_add
         btn_rem = QPushButton("Remove")
         btn_rem.clicked.connect(self._remove_plan)
+        btn_up = QPushButton("▲")
+        btn_up.setFixedWidth(32)
+        btn_up.setToolTip("Move the selected plans up one step (Alt+Up)")
+        btn_up.clicked.connect(lambda: self._step_selected(-1))
+        btn_down = QPushButton("▼")
+        btn_down.setFixedWidth(32)
+        btn_down.setToolTip("Move the selected plans down one step (Alt+Down)")
+        btn_down.clicked.connect(lambda: self._step_selected(+1))
+        self.btn_q_up, self.btn_q_down = btn_up, btn_down
         btn_save = QPushButton("💾 Save…")
         btn_save.setToolTip("Save the current queue to a .queue file")
         btn_save.clicked.connect(self._save_queue)
@@ -1693,6 +1706,8 @@ class ExperimentsTab(QWidget):
         btn_clr.clicked.connect(self._clear_queue)
         q_btns.addWidget(btn_add)
         q_btns.addWidget(btn_rem)
+        q_btns.addWidget(btn_up)
+        q_btns.addWidget(btn_down)
         q_btns.addWidget(btn_save)
         q_btns.addWidget(btn_load)
         q_btns.addStretch()
@@ -1720,6 +1735,10 @@ class ExperimentsTab(QWidget):
         self.queue_compact.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.queue_compact.customContextMenuRequested.connect(self._queue_compact_context_menu)
         self.queue_compact.currentItemChanged.connect(self._on_queue_compact_selection)
+        for _key, _d in (("Alt+Up", -1), ("Alt+Down", +1)):
+            _sc = QShortcut(QKeySequence(_key), self.queue_compact)
+            _sc.setContext(Qt.ShortcutContext.WidgetShortcut)
+            _sc.activated.connect(lambda d=_d: self._step_selected(d))
         vlay.addWidget(self.queue_compact, 1)
 
         # ── Queue execution buttons ────────────────────────────────────────────────
@@ -2473,6 +2492,12 @@ class ExperimentsTab(QWidget):
 
         menu.addSeparator()
 
+        act_up   = menu.addAction("Move up")
+        act_down = menu.addAction("Move down")
+        act_up.triggered.connect(lambda: self._step_selected(-1))
+        act_down.triggered.connect(lambda: self._step_selected(+1))
+        act_up.setEnabled(not loop_on and n_sel >= 1)
+        act_down.setEnabled(not loop_on and n_sel >= 1)
         act_mv_start = menu.addAction("Move to start")
         act_mv_end   = menu.addAction("Move to end")
         act_mv_start.triggered.connect(lambda: self._move_selected("front"))
@@ -2481,7 +2506,8 @@ class ExperimentsTab(QWidget):
         act_mv_end.setEnabled(not loop_on and n_sel >= 1)
 
         if loop_on:
-            for act in (act_dup_end, act_dup_start, act_mv_start, act_mv_end):
+            for act in (act_dup_end, act_dup_start, act_mv_start, act_mv_end,
+                        act_up, act_down):
                 act.setToolTip("Disabled while loop is active")
 
         menu.exec(self.queue_compact.viewport().mapToGlobal(pos))
@@ -2516,6 +2542,50 @@ class ExperimentsTab(QWidget):
                 if uid:
                     self.worker.move_item(uid, "back")
         self._needs_renumber = True
+
+    @staticmethod
+    def _plan_step_moves(uids: list, selected: set, delta: int) -> list:
+        """Moves ``[(uid, new_index), ...]`` that shift *selected* one step.
+
+        ``delta`` is -1 (up) or +1 (down).  Items are processed from the
+        leading edge, so a block of selected items moves as a block and items
+        already at the edge (or stacked behind one) stay where they are.
+        Applying the moves in the returned order reproduces the final order.
+        """
+        order = list(uids)
+        moves = []
+        rng = (range(len(order)) if delta < 0
+               else range(len(order) - 1, -1, -1))
+        for i in rng:
+            u = order[i]
+            j = i + delta
+            if u not in selected or not 0 <= j < len(order):
+                continue
+            if order[j] in selected:        # neighbour is selected and stuck/moved
+                continue
+            order[i], order[j] = order[j], order[i]
+            moves.append((u, j))
+        return moves
+
+    def _step_selected(self, delta: int) -> None:
+        """Move the selected queue items one step up (-1) or down (+1)."""
+        if not self.worker or self._server_loop_active:
+            return
+        uids = [self.queue_compact.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.queue_compact.count())]
+        selected = {li.data(Qt.ItemDataRole.UserRole)
+                    for li in self.queue_compact.selectedItems()} - {None}
+        if not selected or None in uids:
+            return
+        moved = False
+        for uid, idx in self._plan_step_moves(uids, selected, delta):
+            ok, msg = self.worker.move_item(uid, idx)
+            if not ok:
+                self._log(f"✗ Move: {msg}")
+                break
+            moved = True
+        if moved:
+            self._needs_renumber = True
 
     def _duplicate_selected(self, dest: str) -> None:
         """Duplicate selected queue items to 'front' or 'back', stripping loop metadata."""
