@@ -904,7 +904,7 @@ _ABOUT_HTML = """
 <b>bluesky-queueserver</b> (ZMQ transport).</p>
 
 <table>
-<tr><td><b>Version</b></td><td>0.1.0</td></tr>
+<tr><td><b>Version</b></td><td>{version}</td></tr>
 <tr><td><b>Python</b></td><td>≥ 3.10</td></tr>
 <tr><td><b>UI toolkit</b></td><td>PyQt6 / PySide6 (via qtpy)</td></tr>
 <tr><td><b>License</b></td><td>BSD 3-Clause</td></tr>
@@ -936,6 +936,18 @@ Developed with assistance from
 """
 
 
+def _about_html() -> str:
+    try:
+        from .version_info import get_version_info
+        vi = get_version_info()
+        text = vi["version"] + (
+            f" &nbsp;(commit {vi['commit']}{', local changes' if vi['dirty'] else ''}, {vi['date']})"
+            if vi["commit"] else "")
+    except Exception:
+        text = "?"
+    return _ABOUT_HTML.replace("{version}", text)
+
+
 class _HelpDialog(QDialog):
     """Tabbed help / documentation dialog.  Non-modal so it stays open."""
 
@@ -944,7 +956,7 @@ class _HelpDialog(QDialog):
         ("Visual Composer",    _COMPOSER_HTML),
         ("Keyboard Shortcuts", _SHORTCUTS_HTML),
         ("Multi-Host Registry",_MULTI_HOST_HTML),
-        ("About",              _ABOUT_HTML),
+        ("About",              _about_html()),
     ]
 
     def __init__(self, parent=None, start_tab: int = 0):
@@ -1142,6 +1154,16 @@ class MainWindow(QMainWindow):
         self.conn_label = QLabel("⬤  Connecting...")
         self.conn_label.setStyleSheet("color: #ffcc00;")
         self.status_bar.addPermanentWidget(self.conn_label)
+        try:
+            from .version_info import get_version_info
+            _vi = get_version_info()
+            self.version_label = QLabel(_vi["short"])
+            self.version_label.setToolTip(_vi["tooltip"])
+            self.version_label.setStyleSheet(
+                "color: " + ("#e8c44a" if _vi["dirty"] else "#999") + "; padding: 0 8px;")
+            self.status_bar.addPermanentWidget(self.version_label)
+        except Exception:
+            pass
         ctrl_addr, _, _ = make_zmq_addrs(self._conn_settings)
         self.status_bar.showMessage("EasyBluesky  |  ZMQ: " + ctrl_addr)
 
