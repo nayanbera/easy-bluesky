@@ -46,6 +46,24 @@ def _head_from_files() -> str:
     return ""
 
 
+def _installed_info() -> dict:
+    """Commit info of a pip-installed copy: written by setup.py at build time, or
+    recorded by pip itself for ``pip install git+https://…`` (direct_url.json)."""
+    try:
+        from ._build_info import INFO
+        return {k: INFO.get(k, "") for k in ("commit", "branch", "date", "dirty")}
+    except Exception:
+        pass
+    try:
+        import json
+        from importlib.metadata import distribution
+        raw = distribution("easy-bluesky").read_text("direct_url.json")
+        commit = (json.loads(raw).get("vcs_info") or {}).get("commit_id", "") if raw else ""
+        return {"commit": commit[:7]} if commit else {}
+    except Exception:
+        return {}
+
+
 def package_version() -> str:
     try:
         from importlib.metadata import version
@@ -69,6 +87,8 @@ def get_version_info() -> dict:
         info["dirty"] = bool(_git("status", "--porcelain", "--untracked-files=no", "--", "."))
     else:
         info["commit"] = _head_from_files()     # git missing from PATH, or not a checkout
+    if not info["commit"]:
+        info.update(_installed_info())          # pip-installed copy: recorded at build time
     short = f"v{info['version']}"
     if info["commit"]:
         short += f" · {info['commit']}{'+' if info['dirty'] else ''}"
@@ -79,8 +99,9 @@ def get_version_info() -> dict:
         if info["dirty"]:
             lines.append("Uncommitted local changes")
     else:
-        lines.append("Commit unknown: this copy has no .git folder "
-                     "(not a clone or editable install)")
+        lines.append("Commit unknown: installed without git information. "
+                     "Reinstall from a clone (pip install .) or with "
+                     "pip install git+https://github.com/nayanbera/easy-bluesky")
     info["short"], info["tooltip"] = short, "\n".join(lines)
     _CACHE = info
     return info
