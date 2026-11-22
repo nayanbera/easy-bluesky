@@ -1694,6 +1694,8 @@ class ExperimentsTab(QWidget):
         btn_down.setFixedWidth(32)
         btn_down.setToolTip("Move the selected plans down one step (Alt+Down)")
         btn_down.clicked.connect(lambda: self._step_selected(+1))
+        for _b in (btn_up, btn_down):       # the global style gives buttons min-width 70px
+            _b.setStyleSheet("min-width: 0px; padding: 6px 8px;")
         self.btn_q_up, self.btn_q_down = btn_up, btn_down
         btn_save = QPushButton("💾 Save…")
         btn_save.setToolTip("Save the current queue to a .queue file")
