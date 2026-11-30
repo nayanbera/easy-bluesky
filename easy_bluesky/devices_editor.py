@@ -98,7 +98,7 @@ class DevicesEditorDialog(QDialog):
         # Button row
         btn_row = QHBoxLayout()
         self._btn_pull = QPushButton("Reload")
-        self._btn_pull.clicked.connect(self._on_pull)
+        self._btn_pull.clicked.connect(self._on_pull_clicked)
         btn_row.addWidget(self._btn_pull)
 
         self._btn_check = QPushButton("Check")
@@ -217,6 +217,20 @@ class DevicesEditorDialog(QDialog):
             self._btn_save.setToolTip(f"Save local copy and push to {host}:{remote}")
             self._loc_label.setText(f"Remote: {host}:{remote}")
 
+        # Never overwrite an existing local copy automatically: for a remote
+        # profile it may hold edits that were never pushed.
+        if self._is_remote and self._local_path.exists():
+            try:
+                content = self._local_path.read_text(encoding="utf-8")
+            except Exception:
+                content = ""
+            if content.strip():
+                self._set_content(content)
+                self._set_status(
+                    f"Loaded LOCAL copy {self._local_path} — not pulled from the RE machine. "
+                    "Click 'Pull from RE Machine' to replace it with the remote version.",
+                    ok=True)
+                return
         self._on_pull()
 
     # ── Pull ───────────────────────────────────────────────────────────────────
@@ -248,6 +262,25 @@ class DevicesEditorDialog(QDialog):
             f'# ── Read-only signals ─────────────────────────────────────────────────────────\n'
             f'# ring_current = EpicsSignalRO("RING:current", name="ring_current")\n'
         )
+
+    def _on_pull_clicked(self):
+        """User-requested pull: warn before replacing the editor and local copy."""
+        if self._is_remote:
+            exists = self._local_path is not None and self._local_path.exists()
+            if self._dirty or exists:
+                host = self._settings.get("host", "the RE machine")
+                r = QMessageBox.warning(
+                    self, "Pull from RE Machine",
+                    f"This replaces the editor contents and the local copy\n"
+                    f"{self._local_path}\nwith the version on {host}.\n\n"
+                    "Local edits that were not pushed will be lost "
+                    "(a timestamped backup of the local file is kept).\n\nContinue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if r != QMessageBox.StandardButton.Yes:
+                    return
+        self._on_pull()
 
     def _on_pull(self):
         if not self._local_path:
@@ -302,9 +335,17 @@ class DevicesEditorDialog(QDialog):
                 profile = self._combo.itemData(self._current_index)
                 self._set_content(self._make_template(profile) if profile else content)
                 message = "File was empty — template inserted. Edit and click Save & Push."
-            # Cache local copy for sim generator
+            # Cache local copy for sim generator (keep a backup if it differs)
             try:
                 self._local_path.parent.mkdir(parents=True, exist_ok=True)
+                if self._local_path.exists():
+                    old = self._local_path.read_text(encoding="utf-8")
+                    if old.strip() and old != self._editor.toPlainText():
+                        import time as _time
+                        bak = self._local_path.with_name(
+                            f"{self._local_path.name}.bak_before_pull_"
+                            f"{_time.strftime('%Y%m%d_%H%M%S')}")
+                        bak.write_text(old, encoding="utf-8")
                 self._local_path.write_text(self._editor.toPlainText(), encoding="utf-8")
             except Exception:
                 pass
