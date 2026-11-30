@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
     QDialogButtonBox, QMainWindow, QLineEdit, QFormLayout, QGroupBox,
     QMenu, QFrame, QCheckBox, QSpinBox, QProgressBar, QSizePolicy,
 )
-from qtpy.QtCore import Signal, Qt, QThread, QTimer, QFileSystemWatcher
+from qtpy.QtCore import Signal, Qt, QThread, QTimer, QFileSystemWatcher, QItemSelectionModel
 from qtpy.QtGui import QColor, QFont, QDesktopServices, QKeySequence
 try:
     from qtpy.QtGui import QShortcut          # Qt6
@@ -5278,6 +5278,23 @@ class ExperimentsTab(QWidget):
                 else:
                     self._log(f"⚠ Loop scan_num patch failed: {err}")
 
+        # The poll loop delivers the queue every tick.  Rebuilding an unchanged
+        # list resets the scroll position, current row and any drag in progress,
+        # which makes long queues unusable — so only rebuild on a real change.
+        try:
+            sig = (json.dumps(items, sort_keys=True, default=str), len(self._plans))
+        except Exception:
+            sig = None
+        if sig is not None and sig == getattr(self, "_queue_compact_sig", None):
+            return
+        self._queue_compact_sig = sig
+
+        # Keep the view where the user left it across a real rebuild.
+        sb = self.queue_compact.verticalScrollBar()
+        scroll_pos = sb.value()
+        cur = self.queue_compact.currentItem()
+        current_uid = cur.data(Qt.ItemDataRole.UserRole) if cur else None
+        self.queue_compact.setUpdatesEnabled(False)
         self.queue_compact.clear()
         for i, item in enumerate(items):
             name    = item.get("name", "unknown")
@@ -5301,6 +5318,11 @@ class ExperimentsTab(QWidget):
             self.queue_compact.addItem(li)
             if uid and uid in selected_uids:
                 li.setSelected(True)
+            if uid and uid == current_uid:
+                self.queue_compact.setCurrentItem(
+                    li, QItemSelectionModel.SelectionFlag.NoUpdate)
+        self.queue_compact.setUpdatesEnabled(True)
+        sb.setValue(scroll_pos)
         n = len(items)
         self._queue_has_items = n > 0
         self.queue_count_label.setText(f"{n} item{'s' if n != 1 else ''}")

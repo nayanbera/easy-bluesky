@@ -16,7 +16,7 @@ except ImportError:
 from qtpy.QtCore import Signal, QObject
 from qtpy.QtGui import QFont
 from qtpy.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox,
+    QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QVBoxLayout,
 )
 
@@ -110,6 +110,20 @@ class DevicesEditorDialog(QDialog):
         self._btn_save.setDefault(True)
         self._btn_save.clicked.connect(self._on_save_push)
         btn_row.addWidget(self._btn_save)
+
+        self._btn_open = QPushButton("Open Local File…")
+        self._btn_open.setToolTip(
+            "Load a local .py file into the editor. Save then writes it to the "
+            "profile's devices file (and pushes it to the RE machine for remote profiles).")
+        self._btn_open.clicked.connect(self._on_open_local)
+        btn_row.addWidget(self._btn_open)
+
+        self._btn_save_as = QPushButton("Save As…")
+        self._btn_save_as.setToolTip(
+            "Save a copy of the editor contents to a local file you choose "
+            "(does not push to the RE machine or change the profile's file)")
+        self._btn_save_as.clicked.connect(self._on_save_as)
+        btn_row.addWidget(self._btn_save_as)
 
         btn_row.addStretch()
 
@@ -345,6 +359,48 @@ class DevicesEditorDialog(QDialog):
             args=(self._settings, devices_file, content, sig),
             daemon=True,
         ).start()
+
+    def _on_open_local(self):
+        """Load a local file into the editor; Save / Save & Push then sends it on."""
+        if self._dirty:
+            r = QMessageBox.question(
+                self, "Unsaved Changes",
+                "Replace the editor contents with another file? Unsaved changes will be lost.",
+                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            )
+            if r != QMessageBox.StandardButton.Discard:
+                return
+        start = str(self._local_path.parent) if self._local_path else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open local devices file", start,
+            "Python files (*.py);;All files (*)")
+        if not path:
+            return
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except Exception as e:
+            self._set_status(f"Open failed: {e}", ok=False)
+            return
+        self._set_content(text)
+        self._dirty = True   # differs from the profile's file until saved
+        self._update_title()
+        verb = "Save & Push to RE Machine" if self._is_remote else "Save"
+        self._set_status(f"Loaded {path} — click {verb} to write it to the profile's devices file.", ok=True)
+
+    def _on_save_as(self):
+        """Save a copy of the editor text to a user-chosen local file."""
+        start = str(self._local_path) if self._local_path else str(Path.home())
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save devices file as…", start,
+            "Python files (*.py);;All files (*)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(self._editor.toPlainText(), encoding="utf-8")
+        except Exception as e:
+            self._set_status(f"Save As failed: {e}", ok=False)
+            return
+        self._set_status(f"Saved copy: {path}", ok=True)
 
     def _on_push_done(self, success: bool, _content: str, message: str):
         if self._closed:
