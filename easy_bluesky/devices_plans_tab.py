@@ -1810,6 +1810,11 @@ class DevicesPlansTab(QWidget):
             acts['xrf_open'] = menu.addAction("Open XRF Viewer (PyMCA)")
             acts['xrf_cfg']  = menu.addAction("Configure XRF Viewer…")
             acts['mca_open'] = menu.addAction("Open MCA Viewer (IOC ROIs)")
+        if is_ad or is_xrf:
+            menu.addSeparator()
+            acts['attr_edit'] = menu.addAction("Edit attribute file…")
+            if is_xrf and self.detector_devices().get(dev_name, {}).get("ioc_prefix"):
+                acts['attr_prefix'] = menu.addAction("Update XRF prefix in attribute file…")
 
         if not acts:
             return
@@ -1830,6 +1835,37 @@ class DevicesPlansTab(QWidget):
             self._open_xrf_viewer(dev_name, pv_map_dev, force_dialog=True)
         elif action is acts.get('mca_open'):
             self._open_mca_viewer(dev_name, pv_map_dev)
+        elif action is acts.get('attr_edit'):
+            self._open_attribute_editor(dev_name, apply_prefix=False)
+        elif action is acts.get('attr_prefix'):
+            self._open_attribute_editor(dev_name, apply_prefix=True)
+
+    def detector_devices(self) -> dict:
+        """Detectors (area detectors / XRF-MCA) in the table:
+        {name: {"kind": "AD"|"XRF"|"AD+XRF", "ioc_prefix": str}}."""
+        from collections import Counter
+        from .ad_viewer  import is_area_detector
+        from .xrf_viewer import is_xrf_detector
+        out = {}
+        for name in self._device_items:
+            pv_map = self._pv_map_cache.get(name, {})
+            cls = self._device_classes.get(name, "")
+            ad, xrf = is_area_detector(pv_map, cls), is_xrf_detector(pv_map, cls)
+            if not (ad or xrf):
+                continue
+            prefix = ""
+            if xrf:       # IOC prefix = the first ':'-token most of the device's PVs share
+                toks = Counter(pv.split(":", 1)[0] for pv in pv_map.values()
+                               if pv and ":" in pv)
+                prefix = toks.most_common(1)[0][0] if toks else ""
+            out[name] = {"kind": "+".join(k for k, f in (("AD", ad), ("XRF", xrf)) if f),
+                         "ioc_prefix": prefix}
+        return out
+
+    def _open_attribute_editor(self, dev_name: str = "", apply_prefix: bool = False):
+        from .attribute_editor import show_editor
+        show_editor(detectors=self.detector_devices(), select=dev_name or None,
+                    apply_prefix=apply_prefix)
 
     def _open_ad_viewer(self, dev_name: str, pv_map_dev: dict,
                         force_dialog: bool = False):

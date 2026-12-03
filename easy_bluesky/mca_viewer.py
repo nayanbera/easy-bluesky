@@ -384,17 +384,9 @@ class MCAViewerWindow(QMainWindow):
         return g
 
     def _on_edit_attr_files(self):
-        from .attribute_editor import AttributeEditorDialog
+        from .attribute_editor import show_editor
         path = self._attr_path_edit.text().strip()
-        dlg = getattr(self, "_attr_editor", None)
-        if dlg is None:
-            dlg = AttributeEditorDialog(parent=None)
-            self._attr_editor = dlg
-        if path and Path(path).exists():
-            dlg.open_path(path)
-        dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        show_editor(path=path if path and Path(path).exists() else None)
 
     def _on_browse_attr_file(self):
         start = self._attr_path_edit.text().strip()

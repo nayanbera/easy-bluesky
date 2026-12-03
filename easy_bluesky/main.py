@@ -2574,15 +2574,7 @@ class MainWindow(QMainWindow):
 
     def _on_edit_attribute_files(self):
         """Open the detector attribute (NDAttributes XML) editor."""
-        from .attribute_editor import AttributeEditorDialog
-        dlg = getattr(self, "_attr_editor", None)
-        if dlg is None:
-            dlg = AttributeEditorDialog(parent=self)
-            self._attr_editor = dlg
-        if not dlg.isVisible():
-            dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
+        self.devices_plans_tab._open_attribute_editor()
 
     def _on_download_plans(self):
         """Save the source of every plan in the RE Manager to a local folder."""

@@ -14,8 +14,8 @@ from qtpy.QtCore import Qt, QThread, QTimer, Signal
 from qtpy.QtGui import QBrush, QColor, QFont
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from . import attribute_file as af
@@ -127,6 +127,8 @@ class AttributeEditorDialog(QDialog):
         self._dirty = False
         self._building = False
         self._checker: _PVChecker | None = None
+        self._folder: Path | None = None
+        self._detectors: dict = {}      # name -> {"kind": ..., "ioc_prefix": ...} (Devices tab)
         self._validate_timer = QTimer(self)
         self._validate_timer.setSingleShot(True)
         self._validate_timer.timeout.connect(self._validate)
@@ -140,6 +142,27 @@ class AttributeEditorDialog(QDialog):
 
     def _build_ui(self):
         lay = QVBoxLayout(self)
+
+        det = QHBoxLayout()
+        det.addWidget(QLabel("Detector:"))
+        self._det_combo = QComboBox()
+        self._det_combo.setMinimumWidth(240)
+        self._det_combo.setToolTip("Detectors found in the Devices & Plans table; choosing one "
+                                   "opens its attribute file")
+        self._det_combo.activated.connect(self._on_detector_chosen)
+        det.addWidget(self._det_combo)
+        btn_assign = QPushButton("Assign file…")
+        btn_assign.setToolTip("Choose which attribute file belongs to the selected detector")
+        btn_assign.clicked.connect(self._on_assign_file)
+        det.addWidget(btn_assign)
+        self._btn_prefix = QPushButton("Set XRF prefix")
+        self._btn_prefix.setToolTip("Replace the PV prefix of the XRF_* attributes with this "
+                                    "detector's IOC prefix (in the table; Save to write)")
+        self._btn_prefix.clicked.connect(self._apply_xrf_prefix)
+        self._btn_prefix.setVisible(False)
+        det.addWidget(self._btn_prefix)
+        det.addStretch()
+        lay.addLayout(det)
 
         top = QHBoxLayout()
         self._folder_lbl = QLabel("(no folder)")
@@ -216,6 +239,138 @@ class AttributeEditorDialog(QDialog):
         self._status.setStyleSheet("color:#888; font-size:11px;")
         lay.addWidget(self._status)
 
+    # ── Detectors from the Devices & Plans table ──────────────────────────────
+
+    def set_detectors(self, detectors: dict) -> None:
+        """detectors: {device_name: {"kind": "AD"|"XRF"|"AD+XRF", "ioc_prefix": str}}."""
+        self._detectors = dict(detectors or {})
+        mapped = _load_settings().get("device_files", {})
+        cur = self._det_combo.currentData()
+        self._det_combo.blockSignals(True)
+        self._det_combo.clear()
+        self._det_combo.addItem("(choose a detector…)" if self._detectors
+                                else "(no detectors in the Devices table)", None)
+        for name, info in sorted(self._detectors.items(), key=lambda kv: kv[0].lower()):
+            guess = self._guess_file(name) if self._folder else None
+            f = mapped.get(name) or (guess.name if guess else None)
+            self._det_combo.addItem(f"{name}  [{info.get('kind', '')}]"
+                                    + (f"  →  {f}" if f else ""), name)
+        i = self._det_combo.findData(cur)
+        self._det_combo.setCurrentIndex(max(0, i))
+        self._det_combo.blockSignals(False)
+        self._update_prefix_button()
+
+    def _update_prefix_button(self):
+        info = self._detectors.get(self._det_combo.currentData() or "", {})
+        pre = info.get("ioc_prefix", "")
+        self._btn_prefix.setVisible(bool(pre) and "XRF" in info.get("kind", ""))
+        self._btn_prefix.setText(f"Set XRF prefix → {pre}")
+
+    def _guess_file(self, name: str) -> Path | None:
+        """Attribute file of a detector: saved choice, else best match by name."""
+        files = af.list_attribute_files(self._folder) if self._folder else []
+        by_name = {p.name: p for p in files}
+        saved = _load_settings().get("device_files", {}).get(name)
+        if saved in by_name:
+            return by_name[saved]
+        low = name.lower()
+        stems = {p: p.stem[:-len("_Attributes")] if p.stem.endswith("_Attributes") else p.stem
+                 for p in files}
+        for p, st in stems.items():
+            if st.lower() == low:
+                return p
+        for p, st in stems.items():          # e.g. device "XRF_Dante" / file "XRF"
+            if st and (st.lower() in low or low in st.lower()):
+                return p
+        return None
+
+    def _remember_file(self, name: str, path: Path) -> None:
+        st = _load_settings()
+        st.setdefault("device_files", {})[name] = path.name
+        _save_settings(st)
+        self.set_detectors(self._detectors)
+
+    def _ask_file_for(self, name: str) -> Path | None:
+        files = af.list_attribute_files(self._folder) if self._folder else []
+        if not files:
+            return None
+        names = [p.name for p in files]
+        cur = self._path.name if self._path and self._path.name in names else names[0]
+        pick, ok = QInputDialog.getItem(
+            self, "Attribute file", f"Which attribute file belongs to '{name}'?",
+            names, names.index(cur), False)
+        if not ok:
+            return None
+        path = self._folder / pick
+        self._remember_file(name, path)
+        return path
+
+    def _ensure_folder(self) -> bool:
+        if self._folder and self._folder.is_dir():
+            return True
+        self._on_choose_folder()
+        return bool(self._folder and self._folder.is_dir())
+
+    def select_detector(self, name: str, apply_prefix: bool = False) -> None:
+        """Open the attribute file of detector *name* (ask once if it cannot be guessed)."""
+        i = self._det_combo.findData(name)
+        if i >= 0:
+            self._det_combo.setCurrentIndex(i)
+        self._update_prefix_button()
+        if not self._ensure_folder():
+            return
+        path = self._guess_file(name) or self._ask_file_for(name)
+        if path is None:
+            self._set_status(f"No attribute file chosen for '{name}'.", "#e8c44a")
+            return
+        if path != self._path:
+            if not self._confirm_discard():
+                return
+            self._file_combo.setCurrentIndex(max(0, self._file_combo.findText(path.name)))
+            self._load_file(path, force=True)
+        if apply_prefix:
+            self._apply_xrf_prefix()
+
+    def _on_detector_chosen(self, idx: int):
+        name = self._det_combo.itemData(idx)
+        if name:
+            self.select_detector(name)
+        else:
+            self._update_prefix_button()
+
+    def _on_assign_file(self):
+        name = self._det_combo.currentData()
+        if not name:
+            self._set_status("Choose a detector first.", "#e8c44a")
+            return
+        if not self._ensure_folder():
+            return
+        path = self._ask_file_for(name)
+        if path is not None:
+            self.select_detector(name)
+
+    def _apply_xrf_prefix(self):
+        """Replace the XRF_* PV prefix in the table with the selected detector's IOC prefix."""
+        from . import xrf_attributes as xa
+        info = self._detectors.get(self._det_combo.currentData() or "", {})
+        new = info.get("ioc_prefix", "")
+        if not new or self._path is None:
+            self._set_status("No IOC prefix known for this detector.", "#e8c44a")
+            return
+        text = af.serialize(self._items())
+        cur = xa.current_prefix(text)
+        if cur is None:
+            self._set_status("This file has no XRF_* attributes with a PV prefix.", "#e8c44a")
+            return
+        new_text, n = xa.replace_prefix(text, new, cur)
+        if n == 0:
+            self._set_status(f"XRF_* attributes already use '{cur}' ✓", "#2ca02c")
+            return
+        self._populate(af.parse(new_text))
+        self._on_edited()
+        self._set_status(f"{n} XRF_* attributes changed in the table: {cur} → {new}.  "
+                         "Review, then Save.", "#e8c44a")
+
     # ── Folder / file ─────────────────────────────────────────────────────────
 
     def open_path(self, path: str | Path) -> None:
@@ -242,6 +397,7 @@ class AttributeEditorDialog(QDialog):
             self._set_status("No attribute (*.xml with an <Attributes> root) files in "
                              "this folder.", "#e05050")
             return
+        self.set_detectors(self._detectors)
         idx = max(0, self._file_combo.findText(select)) if select else 0
         self._file_combo.setCurrentIndex(idx)
         self._load_file(Path(self._file_combo.itemData(idx)), force=True)
@@ -628,3 +784,28 @@ class AttributeEditorDialog(QDialog):
         if self._checker is not None and self._checker.isRunning():
             self._checker.wait(5000)
         super().closeEvent(ev)
+
+
+_EDITOR: AttributeEditorDialog | None = None
+
+
+def show_editor(detectors: dict | None = None, select: str | None = None,
+                path: str | Path | None = None, apply_prefix: bool = False) -> AttributeEditorDialog:
+    """Show the (single) attribute editor window.
+
+    *detectors* = detectors known from the Devices & Plans table, *select* = detector to
+    open, *path* = a file/folder to open, *apply_prefix* = set the XRF prefix in the table."""
+    global _EDITOR
+    if _EDITOR is None:
+        _EDITOR = AttributeEditorDialog(parent=None)
+    ed = _EDITOR
+    if detectors is not None:
+        ed.set_detectors(detectors)
+    ed.show()
+    ed.raise_()
+    ed.activateWindow()
+    if path:
+        ed.open_path(path)
+    if select:
+        ed.select_detector(select, apply_prefix=apply_prefix)
+    return ed
