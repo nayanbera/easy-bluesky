@@ -222,3 +222,144 @@ def plan_origins() -> dict:
     except Exception:
         pass
     return {k: dict(v) for k, v in _PLAN_ORIGINS.items()}
+
+
+# ── Plan source archive (download all plans from the RE computer) ─────────────
+#
+# Plans sent with script_upload exist only in the worker's memory and Python cannot
+# give their source back (co_filename is "<string>").  So every script the worker
+# executes is saved here, and collect_plan_sources() can later hand the text of every
+# live plan back to the app.  Plans uploaded before this was installed have no saved
+# source and are reported as missing.
+
+def plan_source_dir() -> str:
+    return (os.environ.get("EASY_BLUESKY_PLAN_SOURCES")
+            or os.path.join(os.path.expanduser("~"), ".easy_bluesky", "plan_sources"))
+
+
+def _defined_names(code: str) -> list:
+    import ast
+    try:
+        tree = ast.parse(code)
+    except Exception:
+        return []
+    return [n.name for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def archive_uploaded_script(script) -> str:
+    """Save an uploaded script (once per distinct content).  Returns the file or ''."""
+    import hashlib
+    try:
+        if not isinstance(script, str) or not script.strip():
+            return ""
+        d = plan_source_dir()
+        os.makedirs(d, exist_ok=True)
+        h = hashlib.sha1(script.encode("utf-8", "replace")).hexdigest()[:10]
+        for f in os.listdir(d):
+            if f.endswith(f"_{h}.py"):
+                return os.path.join(d, f)
+        path = os.path.join(d, f"{time.strftime('%Y%m%d_%H%M%S')}_{h}.py")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        return path
+    except Exception:
+        return ""
+
+
+def install_script_capture() -> bool:
+    """Make the queue-server worker archive every script_upload it executes successfully."""
+    import sys
+    try:
+        mod = sys.modules.get("bluesky_queueserver.manager.worker")
+        if mod is None:
+            import bluesky_queueserver.manager.worker as mod
+        orig = getattr(mod, "load_script_into_existing_nspace", None)
+        if orig is None or getattr(orig, "_eb_capture", False):
+            return False
+
+        @functools.wraps(orig)
+        def wrapper(*args, **kwargs):
+            result = orig(*args, **kwargs)           # raises on a failing script: not archived
+            archive_uploaded_script(kwargs.get("script"))
+            return result
+
+        wrapper._eb_capture = True
+        mod.load_script_into_existing_nspace = wrapper
+        return True
+    except Exception:
+        return False
+
+
+def _archived_scripts() -> list:
+    """[(filename, text, defined_names)] oldest first."""
+    d = plan_source_dir()
+    out = []
+    try:
+        for f in sorted(os.listdir(d)):
+            if not f.endswith(".py"):
+                continue
+            try:
+                with open(os.path.join(d, f), encoding="utf-8") as fh:
+                    text = fh.read()
+            except Exception:
+                continue
+            out.append((f, text, _defined_names(text)))
+    except Exception:
+        pass
+    return out
+
+
+def collect_plan_sources(ns: dict) -> dict:
+    """The source of every user plan in namespace *ns*.
+
+    Returns {"files": {relpath: text}, "plans": {name: {kind, file, origin}},
+    "missing": [{"name", "origin"}]}.  A plan defined in a real file (kind "file") is
+    read from that file; one from script_upload (kind "upload") comes from the newest
+    archived script that defines it; otherwise it is "missing".
+    """
+    files, plans, missing = {}, {}, []
+    try:
+        origins = plan_origins()
+    except Exception:
+        origins = {}
+    archive = _archived_scripts()
+    for name, obj in sorted(ns.items()):
+        if name.startswith("_") or not callable(obj):
+            continue
+        try:
+            fn = inspect.unwrap(obj)
+        except Exception:
+            fn = obj
+        if not inspect.isgeneratorfunction(fn):
+            continue
+        if (getattr(obj, "__module__", "") or "").startswith("bluesky."):
+            continue
+        code = getattr(fn, "__code__", None)
+        path = getattr(code, "co_filename", "") or ""
+        origin = origins.get(name)
+        if path and os.path.isfile(path):
+            if "site-packages" in path or "/lib/python" in path:
+                continue                              # a library, not a user plan
+            rel = "files/" + os.path.basename(path)
+            if rel not in files:
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        files[rel] = fh.read()
+                except Exception:
+                    missing.append({"name": name, "origin": origin})
+                    continue
+            plans[name] = {"kind": "file", "file": rel, "path": path, "origin": origin}
+            continue
+        hit = None
+        for fname, text, defined in archive:          # newest definition wins
+            if name in defined:
+                hit = (fname, text)
+        if hit is None:
+            missing.append({"name": name, "origin": origin})
+            continue
+        rel = "uploaded/" + hit[0]
+        files[rel] = hit[1]
+        plans[name] = {"kind": "upload", "file": rel, "path": "", "origin": origin}
+    return {"files": files, "plans": plans, "missing": missing}
+

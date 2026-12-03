@@ -651,6 +651,7 @@ class ZMQWorker(QObject):
     plan_origins_ready      = Signal(dict)   # {plan: origin} from get_plan_origins
     sim_device_set_done     = Signal(str, bool, str)  # dev_name, success, msg
     pump_action_done        = Signal(str, bool, object)  # action, success, result dict
+    plan_sources_ready      = Signal(bool, object)       # success, {files, plans, missing} or {errors}
     error_occurred          = Signal(str)
     connected       = Signal()
     disconnected    = Signal()
@@ -1444,6 +1445,20 @@ class ZMQWorker(QObject):
             return
         runner = _PumpActionRunner(self.rm, self._rm_lock, action)
         runner.done.connect(self.pump_action_done)
+        self._pump_runners.append(runner)
+        runner.finished.connect(lambda r=runner: self._pump_runners.remove(r) if r in self._pump_runners else None)
+        runner.start()
+
+    def fetch_plan_sources(self):
+        """Ask the RE environment for the source of every user plan (background task).
+
+        Emits plan_sources_ready(ok, result).  Works while a plan is running or paused.
+        """
+        if self.rm is None:
+            self.plan_sources_ready.emit(False, {"errors": ["not connected to the RE Manager"]})
+            return
+        runner = _PumpActionRunner(self.rm, self._rm_lock, "get_plan_sources")
+        runner.done.connect(lambda _a, ok, res: self.plan_sources_ready.emit(ok, res))
         self._pump_runners.append(runner)
         runner.finished.connect(lambda r=runner: self._pump_runners.remove(r) if r in self._pump_runners else None)
         runner.start()

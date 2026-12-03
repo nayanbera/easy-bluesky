@@ -1184,6 +1184,8 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act_edit_dev = file_menu.addAction("Edit Devices File…")
         act_edit_dev.triggered.connect(self._on_edit_devices)
+        act_dl_plans = file_menu.addAction("Download Plans from RE Computer…")
+        act_dl_plans.triggered.connect(self._on_download_plans)
         act_gen_sim = file_menu.addAction("Generate Sim Devices…")
         act_gen_sim.triggered.connect(self._on_generate_sim_script)
         file_menu.addSeparator()
@@ -2567,6 +2569,79 @@ class MainWindow(QMainWindow):
         from .devices_editor import DevicesEditorDialog
         dlg = DevicesEditorDialog(self._conn_settings, self)
         dlg.exec()
+
+    def _on_download_plans(self):
+        """Save the source of every plan in the RE Manager to a local folder."""
+        from qtpy.QtWidgets import QFileDialog
+        base = QFileDialog.getExistingDirectory(
+            self, "Choose a folder for the downloaded plans", str(Path.home()))
+        if not base:
+            return
+        self._plan_download_base = base
+        try:
+            self.worker.plan_sources_ready.disconnect(self._on_plan_sources_ready)
+        except (TypeError, RuntimeError):
+            pass
+        self.worker.plan_sources_ready.connect(self._on_plan_sources_ready)
+        self.statusBar().showMessage("Downloading plans from the RE computer…", 5000)
+        self.worker.fetch_plan_sources()
+
+    def _on_plan_sources_ready(self, ok: bool, result):
+        try:
+            self.worker.plan_sources_ready.disconnect(self._on_plan_sources_ready)
+        except (TypeError, RuntimeError):
+            pass
+        if not ok or not isinstance(result, dict) or "files" not in result:
+            errs = "; ".join((result or {}).get("errors", [])) if isinstance(result, dict) else str(result)
+            QMessageBox.warning(
+                self, "Download Plans",
+                "Could not get the plans from the RE Manager.\n\n"
+                f"{errs or 'Is the RE environment open? Has the RE Manager been restarted with the latest startup script?'}")
+            return
+        from datetime import datetime as _dt
+        prof = get_active_profile_name(self._conn_settings) or "re"
+        target = Path(self._plan_download_base) / f"{profile_slug(prof)}_plans_{_dt.now():%Y%m%d_%H%M%S}"
+        try:
+            for rel, text in result["files"].items():
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+            lines = [f"Plans downloaded {_dt.now():%Y-%m-%d %H:%M:%S} from profile '{prof}'", ""]
+
+            def _origin(o):
+                if not o:
+                    return "origin not recorded"
+                when = ""
+                try:
+                    when = _dt.fromtimestamp(float(o.get("time"))).strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    pass
+                return (f"uploaded {when} from {o.get('host', '?')} ({o.get('user', '?')}), "
+                        f"source {o.get('source', '?')}")
+
+            for name, info in sorted(result["plans"].items()):
+                lines.append(f"{name}\n    file:   {info['file']}"
+                             + (f"   (RE computer path {info['path']})" if info.get("path") else "")
+                             + f"\n    origin: {_origin(info.get('origin'))}")
+            if result["missing"]:
+                lines += ["", "SOURCE NOT AVAILABLE (uploaded before source archiving was active -",
+                          "ask the person/computer below to re-upload or send the file):"]
+                for m in result["missing"]:
+                    lines.append(f"{m['name']}\n    origin: {_origin(m.get('origin'))}")
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "MANIFEST.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except Exception as e:
+            QMessageBox.warning(self, "Download Plans", f"Could not write the plans: {e}")
+            return
+        n_files, n_plans, n_missing = len(result["files"]), len(result["plans"]), len(result["missing"])
+        msg = (f"Saved {n_plans} plan(s) in {n_files} file(s) to:\n{target}\n\n"
+               "MANIFEST.txt lists where each plan came from.")
+        if n_missing:
+            msg += (f"\n\n{n_missing} plan(s) have no stored source "
+                    f"({', '.join(m['name'] for m in result['missing'][:8])}"
+                    f"{'…' if n_missing > 8 else ''}). They were uploaded before archiving was active; "
+                    "see MANIFEST.txt for who uploaded them.")
+        QMessageBox.information(self, "Download Plans", msg)
 
     def _on_generate_sim_script(self):
         from easy_bluesky.worker import _get_scripts_dir

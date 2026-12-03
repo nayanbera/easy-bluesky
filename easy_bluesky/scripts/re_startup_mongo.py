@@ -133,6 +133,14 @@ except Exception as _e_ebc:
     _ebc = None
     print(f"[re_startup_mongo] WARNING: easy_bluesky_common not available: {_e_ebc}")
 
+# Save every script_upload'd script so all plans can be downloaded later (get_plan_sources).
+if _ebc is not None and os.getenv("EASY_BLUESKY_PLAN_ARCHIVE", "1") != "0":
+    try:
+        if _ebc.install_script_capture():
+            print("[re_startup_mongo] script_upload archive active: " + _ebc.plan_source_dir())
+    except Exception as _e_cap:
+        print(f"[re_startup_mongo] script capture not installed: {_e_cap}")
+
 # ── Profile plans (from EASY_BLUESKY_PLANS_DIR or legacy user_plans.py) ──────
 _plans_dir = os.getenv("EASY_BLUESKY_PLANS_DIR", "").strip()
 if _plans_dir and os.path.isdir(_plans_dir):
@@ -375,6 +383,20 @@ def get_plan_origins():
             out[name] = entry
         elif name in recs:
             out[name] = recs[name]
+    return out
+
+
+def get_plan_sources():
+    """Source text of every user plan in this worker, for "Download plans".
+
+    {"ok", "files": {relpath: text}, "plans": {name: {kind, file, path, origin}},
+    "missing": [{name, origin}]} - "missing" are plans uploaded before the archive
+    existed (their source cannot be recovered from the running process).
+    """
+    if _ebc is None:
+        return {"ok": False, "errors": ["easy_bluesky_common not available"]}
+    out = _ebc.collect_plan_sources(globals())
+    out["ok"] = True
     return out
 
 
