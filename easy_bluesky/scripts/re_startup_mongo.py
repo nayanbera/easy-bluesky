@@ -477,6 +477,44 @@ def set_sim_device(name: str, value: float):
     _st.wait(timeout=10)
 
 
+def _pump_guard_call(method: str):
+    """Call PumpGuard.<method>() from the devices file; never raises.
+
+    PumpGuard (a PumpController in devices_ASWAXS.py) is absent from profiles that
+    have no pumps (e.g. the sim profile) - then the call is a successful no-op.
+    """
+    _g = globals().get("PumpGuard")
+    if _g is None or not hasattr(_g, method):
+        return {"ok": True, "skipped": "no PumpGuard in this devices file"}
+    try:
+        return getattr(_g, method)()
+    except Exception as _e:                      # report, never raise into the queue server
+        return {"ok": False, "errors": [f"{method}: {_e!r}"]}
+
+
+def pump_stop():
+    """Stop the Fluigent channels and the syringe pump, remembering their setpoints.
+
+    Called by the watchdog via function_execute (run_in_background) when it pauses a scan.
+    """
+    return _pump_guard_call("pump_stop")
+
+
+def pump_restore():
+    """Restart the pumps with the setpoints saved by pump_stop(). ok=False -> still stopped."""
+    return _pump_guard_call("pump_restore")
+
+
+def pump_status():
+    """{'stopped': bool, 'snapshot': ...} for the pump guard."""
+    return _pump_guard_call("pump_status")
+
+
+def pump_forget():
+    """Drop the saved pump setpoints without restoring them (manual recovery)."""
+    return _pump_guard_call("pump_forget")
+
+
 def reset_scan_id():
     """Reset the RunEngine scan counter to 0 so the next scan gets scan_id=1.
 

@@ -564,6 +564,54 @@ class _SimDeviceSetter(QThread):
             self.done.emit(self._name, False, str(e))
 
 
+class _PumpActionRunner(QThread):
+    """Background thread: runs pump_stop()/pump_restore() in the RE environment.
+
+    Uses function_execute(run_in_background=True): a foreground call is refused while a
+    plan is paused (the manager is not idle), a background task is not.
+    """
+    done = Signal(str, bool, object)   # action, success, result dict
+
+    def __init__(self, rm, rm_lock, action: str, parent=None):
+        super().__init__(parent)
+        self._rm      = rm
+        self._rm_lock = rm_lock
+        self._action  = action
+
+    def run(self):
+        act = self._action
+        try:
+            from bluesky_queueserver_api import BFunc
+            with self._rm_lock:
+                r = self._rm.function_execute(item=BFunc(act), run_in_background=True)
+            if not r.get("success"):
+                self.done.emit(act, False, {"errors": [r.get("msg", "function_execute failed")]})
+                return
+            task_uid = r["task_uid"]
+            deadline = time.monotonic() + 30.0
+            while time.monotonic() < deadline:
+                time.sleep(0.2)
+                with self._rm_lock:
+                    res = self._rm.task_result(task_uid=task_uid)
+                state = res.get("status", "")
+                if state == "completed":
+                    result = res.get("result", {}) or {}
+                    if not result.get("success", True):
+                        why = result.get("msg") or str(result.get("return_value") or "unknown error")
+                        self.done.emit(act, False, {"errors": [str(why)[:300]]})
+                        return
+                    rv = result.get("return_value")
+                    rv = rv if isinstance(rv, dict) else {}
+                    self.done.emit(act, bool(rv.get("ok", True)), rv)
+                    return
+                if state in ("failed", "aborted", "not_found"):
+                    self.done.emit(act, False, {"errors": [res.get("msg", f"Task {state}")]})
+                    return
+            self.done.emit(act, False, {"errors": [f"{act} timed out (>30 s)"]})
+        except Exception as e:
+            self.done.emit(act, False, {"errors": [str(e)]})
+
+
 class _ScanLogFetcher(QThread):
     """Fetch scans_log.json from the remote RE machine via SFTP."""
     data_ready  = Signal(bytes)
@@ -602,6 +650,7 @@ class ZMQWorker(QObject):
     pv_names_error          = Signal(str)
     plan_origins_ready      = Signal(dict)   # {plan: origin} from get_plan_origins
     sim_device_set_done     = Signal(str, bool, str)  # dev_name, success, msg
+    pump_action_done        = Signal(str, bool, object)  # action, success, result dict
     error_occurred          = Signal(str)
     connected       = Signal()
     disconnected    = Signal()
@@ -628,6 +677,7 @@ class ZMQWorker(QObject):
         self._device_reader  = None   # strong ref to _DeviceStatusReader
         self._pv_names_reader = None  # strong ref to _PVNamesReader
         self._sim_device_setter = None  # strong ref to _SimDeviceSetter
+        self._pump_runners: list = []   # strong refs to running _PumpActionRunner threads
         self._ssh_settings   = {}     # saved from start_log_tail for SFTP use
         self._scan_log_fetcher = None  # strong ref to _ScanLogFetcher
         # Set by main thread after script_upload; polled each cycle so
@@ -1383,6 +1433,20 @@ class ZMQWorker(QObject):
         self._sim_device_setter.done.connect(self.sim_device_set_done)
         self._sim_device_setter.finished.connect(lambda: self._clear_task(f"set_sim_device({name})"))
         self._sim_device_setter.start()
+
+    def pump_action(self, action: str):
+        """Run pump_stop / pump_restore / pump_forget in the RE environment (background task).
+
+        Emits pump_action_done(action, ok, result).  Runs while a plan is paused.
+        """
+        if self.rm is None:
+            self.pump_action_done.emit(action, False, {"errors": ["not connected to the RE Manager"]})
+            return
+        runner = _PumpActionRunner(self.rm, self._rm_lock, action)
+        runner.done.connect(self.pump_action_done)
+        self._pump_runners.append(runner)
+        runner.finished.connect(lambda r=runner: self._pump_runners.remove(r) if r in self._pump_runners else None)
+        runner.start()
 
     def fetch_scan_log(self, remote_path: str):
         """Fetch scans_log.json from the remote machine via SFTP.

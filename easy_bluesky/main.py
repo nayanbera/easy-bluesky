@@ -1417,6 +1417,8 @@ class MainWindow(QMainWindow):
         self.worker.disconnected.connect(self.watchdog_tab.on_disconnected)
         self.watchdog_tab.pause_requested.connect(self._on_watchdog_pause)
         self.watchdog_tab.resume_requested.connect(self._on_watchdog_resume)
+        self.watchdog_tab.pump_action_requested.connect(self.worker.pump_action)
+        self.worker.pump_action_done.connect(self.watchdog_tab.on_pump_action_done)
         self.watchdog_tab.log_message.connect(self._on_console_line)
 
         self.worker_thread.start()

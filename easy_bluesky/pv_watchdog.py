@@ -425,6 +425,7 @@ class PVWatchdogTab(QWidget):
     """
     pause_requested  = Signal()   # emitted when a condition fails mid-scan
     resume_requested = Signal()   # emitted after conditions recover + delay
+    pump_action_requested = Signal(str)   # "pump_stop" / "pump_restore" -> worker.pump_action
     log_message      = Signal(str)
 
     _COL_EN     = 0
@@ -444,6 +445,8 @@ class PVWatchdogTab(QWidget):
         self._stopped_queue  = False
         self._alert_shown    = False
         self._resume_timer   = None
+        # Pump handling: "running" | "stopping" | "stopped" | "restoring" | "restore_failed"
+        self._pump_state     = "running"
         self._re_state       = ""    # from status_updated: "idle", "running", "paused"
         self._manager_state  = ""    # from status_updated: "executing_queue", etc.
         self._profile_name   = ""
@@ -531,6 +534,20 @@ class PVWatchdogTab(QWidget):
         self._btn_remove.clicked.connect(self._on_remove)
 
         btn_row.addStretch()
+        self._pumps_cb = QCheckBox("Stop pumps while paused")
+        self._pumps_cb.setToolTip(
+            "When a condition fails: stop the Fluigent channels 0-3 and the syringe pump\n"
+            "(setpoints are saved). When conditions recover: restart them with the saved\n"
+            "setpoints, then wait the auto-resume delay (pump settle time) before resuming.")
+        self._pumps_cb.toggled.connect(self._save_conditions)
+        btn_row.addWidget(self._pumps_cb)
+        self._btn_restore_pumps = QPushButton("Restore pumps")
+        self._btn_restore_pumps.setFixedHeight(28)
+        self._btn_restore_pumps.setToolTip(
+            "Restart the pumps with the setpoints saved when they were stopped\n"
+            "(also use this to retry after a failed automatic restore).")
+        self._btn_restore_pumps.clicked.connect(self._on_restore_pumps_clicked)
+        btn_row.addWidget(self._btn_restore_pumps)
         btn_row.addWidget(QLabel("Auto-resume delay:"))
         self._delay_spin = NoScrollSpinBox()
         self._delay_spin.setRange(1, 600)
@@ -539,7 +556,8 @@ class PVWatchdogTab(QWidget):
         self._delay_spin.setFixedWidth(72)
         self._delay_spin.setToolTip(
             "Wait this many seconds after all conditions recover\n"
-            "before resuming the RE."
+            "before resuming the RE. If 'Stop pumps while paused' is on, the pumps\n"
+            "restart when conditions recover and this is their settle time."
         )
         self._delay_spin.valueChanged.connect(self._save_conditions)
         btn_row.addWidget(self._delay_spin)
@@ -623,6 +641,9 @@ class PVWatchdogTab(QWidget):
                     for d in data.get("conditions", [])
                 ]
                 self._delay_spin.setValue(int(data.get("resume_delay", 5)))
+                self._pumps_cb.blockSignals(True)
+                self._pumps_cb.setChecked(bool(data.get("stop_pumps", False)))
+                self._pumps_cb.blockSignals(False)
                 enabled = bool(data.get("enabled", False))
                 self._enable_cb.blockSignals(True)
                 self._enable_cb.setChecked(enabled)
@@ -645,6 +666,7 @@ class PVWatchdogTab(QWidget):
         data = {
             "conditions":    [c.to_dict() for c in self._conditions],
             "resume_delay":  self._delay_spin.value(),
+            "stop_pumps":    self._pumps_cb.isChecked(),
             "enabled":       self._enable_cb.isChecked(),
         }
         try:
@@ -831,14 +853,31 @@ class PVWatchdogTab(QWidget):
                 self._paused_by_us  = True
                 self._stopped_queue = not re_running   # RE idle → we stop queue
                 self.pause_requested.emit()
+                self._request_pump_stop()
                 if not self._alert_shown:
                     self._alert_shown = True
                     # Defer the dialog so the pause ZMQ call completes first
                     QTimer.singleShot(150, lambda f=list(failing): self._show_failure_alert(f))
+            elif (self._pumps_cb.isChecked() and self._paused_by_us
+                  and self._pump_state == "running"):
+                # Failed again after the pumps were restarted: stop them again.
+                # (If a restore is still in flight, on_pump_action_done stops them
+                # as soon as it reports.)
+                self._cancel_resume_timer()
+                self._request_pump_stop()
             # If _paused_by_us is already True and the resume timer is running,
             # leave it alone — _do_resume re-checks conditions before resuming.
         else:
             if self._paused_by_us and re_paused and self._resume_timer is None:
+                if self._pumps_cb.isChecked() and self._pump_state != "running":
+                    if self._pump_state == "stopping":
+                        return                      # wait for the stop to finish first
+                    if self._pump_state == "restore_failed":
+                        return                      # needs the Restore pumps button
+                    if self._pump_state in ("stopped", "stop_failed"):
+                        self._append_log("All conditions OK — restarting pumps")
+                        self._pump_state = "restoring"
+                        self.pump_action_requested.emit("pump_restore")
                 delay = self._delay_spin.value()
                 self._append_log(
                     f"All conditions OK — resuming in {delay} s"
@@ -847,6 +886,49 @@ class PVWatchdogTab(QWidget):
                 self._resume_timer.setSingleShot(True)
                 self._resume_timer.timeout.connect(self._do_resume)
                 self._resume_timer.start(delay * 1000)
+
+    # ── Pumps ──────────────────────────────────────────────────────────────────
+
+    def _request_pump_stop(self):
+        if not self._pumps_cb.isChecked() or self._pump_state in ("stopping", "stopped"):
+            return
+        self._append_log("Stopping pumps (Fluigent 0-3, syringe)")
+        self._pump_state = "stopping"
+        self.pump_action_requested.emit("pump_stop")
+
+    def _on_restore_pumps_clicked(self):
+        if self._pump_state in ("stopping", "restoring"):
+            self._append_log("Pump action already in progress")
+            return
+        self._append_log("Restoring pumps (manual)")
+        self._pump_state = "restoring"
+        self.pump_action_requested.emit("pump_restore")
+
+    def on_pump_action_done(self, action: str, ok: bool, result):
+        errs = "; ".join((result or {}).get("errors", [])) if isinstance(result, dict) else ""
+        if action == "pump_stop":
+            if ok:
+                self._pump_state = "stopped"
+                self._append_log("Pumps stopped")
+            else:
+                self._pump_state = "stop_failed"    # snapshot is kept; a stop retry is allowed
+                self._append_log(f"⚠ PUMP STOP PROBLEM - CHECK THE PUMPS: {errs}")
+            # Conditions may have recovered while the stop was in flight.
+            self._evaluate()
+        elif action == "pump_restore":
+            if ok:
+                self._pump_state = "running"
+                self._append_log("Pumps restarted with the saved setpoints")
+                enabled = [c for c in self._conditions if c.enabled]
+                if self._watchdog_on and enabled and not all(c.is_ok() for c in enabled):
+                    self._request_pump_stop()   # failed again while the pumps were restarting
+                else:
+                    self._evaluate()
+            else:
+                self._pump_state = "restore_failed"
+                self._append_log(f"⚠ PUMP RESTORE FAILED — staying paused: {errs}")
+        elif action == "pump_forget":
+            self._pump_state = "running"
 
     def _cancel_resume_timer(self):
         if self._resume_timer is not None:
@@ -876,6 +958,16 @@ class PVWatchdogTab(QWidget):
             return
         if not self._paused_by_us:
             return
+        if self._pumps_cb.isChecked() and self._pump_state != "running":
+            if self._pump_state == "restoring":     # restart still in progress: look again soon
+                self._resume_timer = QTimer(self)
+                self._resume_timer.setSingleShot(True)
+                self._resume_timer.timeout.connect(self._do_resume)
+                self._resume_timer.start(1000)
+            else:
+                self._append_log("Pumps are not running — staying paused "
+                                 "(use 'Restore pumps' once they are fixed)")
+            return
         self._paused_by_us  = False
         self._stopped_queue = False
         self._alert_shown   = False
@@ -894,6 +986,9 @@ class PVWatchdogTab(QWidget):
             self._stopped_queue = False
             self._alert_shown   = False
             self._cancel_resume_timer()
+            if self._pump_state != "running":
+                self._append_log("RE is no longer paused — pumps stay stopped; "
+                                 "use 'Restore pumps' when you want them back")
         # Re-evaluate on every status tick so the resume timer starts even when
         # PV values are stable (no fresh CA callbacks arriving).
         self._evaluate()
