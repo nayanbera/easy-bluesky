@@ -63,13 +63,19 @@ _XRF_CLASSES = frozenset({
     'XMAP', 'DXP', 'XmapDXP',
 })
 
-_XRF_SIG_KEYWORDS  = ('spectrum', 'mca', 'dxp', 'xspress', 'xmap', 'xrf')
-_XRF_PV_KEYWORDS   = ('spectrum', ':mca', 'dxp', 'xspress', 'xmap', ':xrf')
+_XRF_SIG_KEYWORDS  = ('spectrum', 'mca', 'dxp', 'xspress', 'xmap', 'xrf', 'dante')
+_XRF_PV_KEYWORDS   = ('spectrum', ':mca', 'dxp', 'xspress', 'xmap', ':xrf', 'dante')
+# Custom classes (e.g. DanteXRF, DanteMCA1ROI) are recognised by their name, which also
+# works before the PV names are known (a plan is running).
+_XRF_CLASS_WORDS   = ('dante', 'mca', 'xrf', 'xspress', 'xmap', 'dxp')
 
 
 def is_xrf_detector(pv_map: dict, classname: str = "") -> bool:
     """Return True if this device looks like an XRF / MCA detector."""
     if classname in _XRF_CLASSES:
+        return True
+    cl = (classname or "").lower()
+    if any(w in cl for w in _XRF_CLASS_WORDS):
         return True
     for sig, pv in pv_map.items():
         sl = sig.lower()

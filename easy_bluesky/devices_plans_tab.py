@@ -1836,10 +1836,11 @@ class DevicesPlansTab(QWidget):
             acts['xrf_open'] = menu.addAction("Open XRF Viewer (PyMCA)")
             acts['xrf_cfg']  = menu.addAction("Configure XRF Viewer…")
             acts['mca_open'] = menu.addAction("Open MCA Viewer (IOC ROIs)")
-        if is_ad or is_xrf:
+        det = self.detector_devices().get(dev_name, {})
+        if det.get("kind"):
             menu.addSeparator()
             acts['attr_edit'] = menu.addAction("Edit attribute file…")
-            if is_xrf and self.detector_devices().get(dev_name, {}).get("ioc_prefix"):
+            if "XRF" in det["kind"] and det.get("ioc_prefix"):
                 acts['attr_prefix'] = menu.addAction("Update XRF prefix in attribute file…")
 
         if not acts:
@@ -1867,8 +1868,11 @@ class DevicesPlansTab(QWidget):
             self._open_attribute_editor(dev_name, apply_prefix=True)
 
     def detector_devices(self) -> dict:
-        """Detectors (area detectors / XRF-MCA) in the table:
-        {name: {"kind": "AD"|"XRF"|"AD+XRF", "ioc_prefix": str}}."""
+        """Devices for the attribute editor: {name: {"kind", "ioc_prefix"}}.
+
+        kind is "AD", "XRF", "AD+XRF", or "" for any other device (the editor lists those
+        only when "Show all devices" is ticked).  A device is XRF/MCA if its class, name
+        or PVs say so (DanteXRF, mca1, ...)."""
         from collections import Counter
         from .ad_viewer  import is_area_detector
         from .xrf_viewer import is_xrf_detector
@@ -1876,9 +1880,9 @@ class DevicesPlansTab(QWidget):
         for name in self._device_items:
             pv_map = self._pv_map_cache.get(name, {})
             cls = self._device_classes.get(name, "")
-            ad, xrf = is_area_detector(pv_map, cls), is_xrf_detector(pv_map, cls)
-            if not (ad or xrf):
-                continue
+            plain = any(w in cls.lower() for w in ("signal", "motor", "axis"))
+            ad = is_area_detector(pv_map, cls) and not plain
+            xrf = is_xrf_detector(pv_map, cls) and not plain
             prefix = ""
             if xrf:       # IOC prefix = the first ':'-token most of the device's PVs share
                 toks = Counter(pv.split(":", 1)[0] for pv in pv_map.values()
