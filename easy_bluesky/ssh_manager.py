@@ -331,6 +331,36 @@ def restart_re_manager(settings: dict, profile: dict) -> tuple:
 
         time.sleep(2)  # let old processes fully exit before binding the ports
 
+        # Wait until this profile's ports are really free; escalate to SIGKILL
+        # after 5 s.  A leftover instance makes the new procServ exit silently.
+        _ports = f"{ctrl_port} {info_port} {procserv_port}"
+        _ere   = f":({ctrl_port}|{info_port}|{procserv_port})$"
+        wait_cmd = (
+            f"for _i in $(seq 1 12); do "
+            f"  ss -ltn 2>/dev/null | awk '{{print $4}}' | grep -qE '{_ere}' || {{ echo PORTS_FREE; exit 0; }}; "
+            f"  if [ $_i -eq 6 ]; then "
+            f"    pkill -9 -f '[p]rocServ.*-n {instance_name} ' 2>/dev/null; "
+            f"    pkill -9 -f '[s]tart-re-manager.*tcp://[*]:{ctrl_port} ' 2>/dev/null; "
+            f"  fi; "
+            f"  sleep 1; "
+            f"done; "
+            f"echo PORTS_BUSY; "
+            f"for _p in {_ports}; do ss -ltnp 2>/dev/null | grep \":$_p \"; done"
+        )
+        try:
+            _, wout, _ = client.exec_command(wait_cmd, timeout=25)
+            _wres = wout.read().decode()
+        except Exception:
+            _wres = "PORTS_FREE"   # could not check; fall through to the log check
+        if "PORTS_BUSY" in _wres:
+            client.close()
+            _held = _wres.split("PORTS_BUSY", 1)[1].strip()
+            return False, (
+                f"Could not stop the old RE Manager for profile {profile_name}: ports "
+                f"{_ports} are still in use after 12 s.\n{_held}\n"
+                f"Stop that process on the RE computer (another profile or a stale "
+                f"instance may be using these ports), then restart again.")
+
         # ── Start ─────────────────────────────────────────────────────────────
         # Fresh channel — bash cmdline is just the procServ invocation, so no
         # self-match risk.  procServ daemonizes on its own; the nohup+setsid
