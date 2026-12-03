@@ -6,6 +6,7 @@ A PyQt6 desktop application for controlling and monitoring Bluesky experiments v
 
 - **Experiments** — Create and manage experiments with sample metadata and plan log. Supports ESAF-based folder structure (`PI group / ESAF / run`) or free-form manual paths. A live ESAF server health indicator (coloured dot) shows connection status at a glance. The Plan Log header shows a **Next scan: #N** label (recalculates on every queue change). A **"Now Running" banner** shows the active plan name, scan number, and sample name while a scan is executing — green for plans you queued, amber when the running plan was submitted by another client. `scan_num` is computed fresh from `plans_log.jsonl` and `queued_scans.jsonl` on every plan addition, so numbers stay unique and monotone even when two clients share the same queue. Each plan carries the metadata of the experiment it was queued in, and it is never rewritten silently: re-queuing a plan from another experiment (history, Plans Log, run-detail dialog) always refreshes `exp_dir`, `remote_exp_dir` and the scan number to the active experiment, and when you switch experiments with plans already queued the app **asks** whether to move them to the new experiment. A **Record baseline** checkbox controls the per-plan baseline stream (see [Baseline](#baseline-positioner-values-at-scan-start-and-end)). Starting the queue warns when queued plans carry a different **sample** than the one currently entered, with the option to apply the current sample. If a started scan produces no data for a while, a stall message in the experiment log points you to the RE Console.
 - **Queue Manager** — Add, reorder, and delete plans (with confirmation). Each queued plan shows its assigned scan number (`#N`) instead of a queue position. Full RE controls: open environment, **Start**, **Pause**, **Resume**, **Skip** (drop the current plan without aborting), **Stop Queue** (finish the current plan then halt), **Abort**, and **Ignore Failures** (keep the queue running after a failed or aborted plan). The Start button is disabled whenever the RE Manager is busy (`manager_state ≠ idle`). Enable **Loop** mode to have the queueserver automatically re-queue each completed plan at the back; choose a finite number of cycles (e.g. `3 cycles`) or set to `∞` for continuous repetition. Scan numbers in loop mode are assigned fresh sequential numbers as plans cycle around; after an abort the returned plan and all remaining queue items are automatically renumbered.
+- **Queue list that stays put** — The queue list is rebuilt only when its contents actually change (it used to be rebuilt every second), so scrolling, selection and drag-and-drop work on long queues. **▲/▼** buttons, **Alt+Up/Alt+Down** and the context menu move the selected plans one step; queue rows show every non-default plan parameter with a full-argument tooltip.
 - **Plan Builder** — Two-panel interface: a **Visual Composer** for assembling scan sequences from drag-and-drop blocks (no Python required), and a **Code Editor** for full custom plans with syntax highlighting, auto-indent, and templates.
 - **Live Viewer** — Real-time pyqtgraph plots streamed over ZMQ; peak statistics (`cen / FWHM / COM`) and the cen/COM marker lines update **during** the scan (throttled), not only at the end. Crosshair cursor, point-hover tooltip, double-click motor move, screenshot. 2D grid-scan maps with interactive intensity histogram (draggable min/max handles), equal aspect ratio, centerline overlay, and double-click motor move to any map point.
 - **MongoDB Browser** — Browse completed runs stored in MongoDB. Filters automatically to the active experiment (UID-based, not regex); select multiple runs for overlay plotting with common-column intersection; auto-plots when selection or axis choices change; **Baseline…** button and a Baseline tab in the double-click detail window show the positioner values at scan start/end; 1st and 2nd derivative transforms (`np.gradient`, no x-shift) with error propagation applied to data and fit overlays; double-click the plot to move the motor; screenshot; HDF5 export. 2D grid-scan maps with interactive histogram LUT, equal aspect ratio, centerline overlay toggle, and double-click motor move.
@@ -14,7 +15,10 @@ A PyQt6 desktop application for controlling and monitoring Bluesky experiments v
 - **RE Console** — Live console output from the RE Manager (color-coded for errors/warnings/success).
 - **Instance Profiles** — Run multiple named RE Manager instances simultaneously (e.g. `ASWAXS`, `SURF`, `Sim`) each with its own device set and auto-assigned ports. Switch profiles from the toolbar.
 - **Local Profiles** — Run RE Manager as a local subprocess with zero setup. Starts automatically when you launch the profile and stops when you close the app. Ideal for learning and testing with simulated devices.
-- **Edit Devices File** — Full code editor for any profile's devices file: line numbers, current-line highlight, auto-indent, Tab→spaces, and ophyd-aware autocomplete. Local profiles read/write the file on disk; remote profiles pull from and push to the RE machine via SFTP.
+- **Edit Devices File** — Full code editor for any profile's devices file: line numbers, current-line highlight, auto-indent, Tab→spaces, and ophyd-aware autocomplete. Local profiles read/write the file on disk; remote profiles pull from and push to the RE machine via SFTP. **Open Local File…** loads any local `.py` file into the editor so it can be pushed to the RE machine, and **Save As…** saves a copy anywhere. A remote profile never pulls over your local copy automatically.
+- **PV Watchdog with pump safety** — Client-side watchdog that pauses the scan when any PV condition fails (ring current, front-end shutter status, …) and resumes after a configurable delay. Optionally stops the Fluigent channels 0–3 and the PHD Ultra syringe pump while paused and restarts them with the saved setpoints (see [PV Watchdog](#pv-watchdog)).
+- **Download all plans** — **File → Download Plans from RE Computer…** saves the source of every plan in the RE Manager (including plans other computers uploaded) plus a manifest of who uploaded what (see [Plan source archive](#plan-source-archive-download-all-plans)).
+- **Plan upload provenance** — The Devices & Plans tab shows where and when each plan was uploaded from; replacing a plan another computer uploaded asks first.
 - **Live Device Monitor** — Real-time EPICS Channel Access (CA) monitoring in the Devices & Plans tab. Each device shows its connected/disconnected status and live PV readings that update instantly as values change — no polling during scans. pyepics is auto-installed if missing.
 - **Sim Device Monitor** — In simulation mode, device values are polled from the RE environment every 2 seconds via `read_devices_status()`. Tweak widgets on motor rows allow nudging simulated motors without running a full plan.
 - **Custom Scan Plans** — A library of beamline-optimised scan plans (`custom_plans.py`) that ship with the app. Every plan guarantees `image_mode='Single'` at each detector step, saves and restores `acquire_time` (even on abort), and accepts `hdf_autosave=False` to suppress HDF file writing for alignment scans without permanently changing detector configuration.
@@ -303,7 +307,7 @@ Example layout for two technique profiles:
 │ │  5 │ sample_y = EpicsMotor("IOC:m2", name="sample_y")      │ │
 │ └────┴────────────────────────────────────────────────────────┘ │
 │  ✓ Pulled from myhost:~/.easy_bluesky/scripts/devices_aswaxs.py │
-│  [Pull from RE Machine]  [Save & Push to RE Machine]  [Close]   │
+│  [Pull from RE Machine] [Save & Push] [Open Local File…] [Save As…] [Close] │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -372,13 +376,18 @@ Uncomment and fill in your PV names, then click **Save** (local) or **Save & Pus
 | Pull from RE Machine | Downloads the file from the remote host. Also saves a local copy so the sim generator can read it offline. |
 | Save & Push to RE Machine | Saves a local copy, then uploads to the remote host. |
 
+| Open Local File… | Loads a local `.py` file into the editor (asks first if there are unsaved edits). **Save** / **Save & Push to RE Machine** then writes it to the profile's devices file, so a file edited elsewhere can be pushed to the RE machine. |
+| Save As… | Saves a copy of the editor contents to a file you choose. It does not push anything or change the profile's devices file. |
+
+**Safety for remote profiles.** Opening the dialog (or switching profile) loads your **local** copy and says so in the status line — it does *not* pull from the RE machine, because the local copy may hold edits you have not pushed yet. Click **Pull from RE Machine** to replace it; that asks for confirmation, and if the pulled file differs from your local one the old local file is kept as `<file>.bak_before_pull_<timestamp>`. If there is no local copy yet, the file is pulled automatically.
+
 The **profile combo** at the top lets you switch between any profile's devices file without reopening the dialog. Unsaved changes prompt for confirmation before switching or closing.
 
 A `*` in the title bar marks unsaved changes.
 
 ### Typical remote workflow
 
-1. **File → Edit Devices File…** — dialog opens and auto-pulls the current file from the RE machine
+1. **File → Edit Devices File…** — dialog opens with your local copy (click **Pull from RE Machine** the first time, or whenever you want the remote version)
 2. Edit the devices (uncomment and fill in PV addresses)
 3. Click **Save & Push to RE Machine**
 4. Click **⚡ Start RE Mgr** in the main toolbar to restart the RE Manager and pick up the new devices
@@ -1195,6 +1204,53 @@ Auto-generated by **File → Generate Sim Devices…**. Contains simulated equiv
 
 ---
 
+## PV Watchdog
+
+The **PV Watchdog** tab monitors EPICS PVs from the app (Channel Access on the client machine) and pauses the scan the moment a condition fails. It is event-driven: a PV update is evaluated immediately, with no polling interval or hold time. Conditions are stored per profile in `~/.easy_bluesky/watchdog_<profile>.json`.
+
+- **Conditions** — `>`, `≥`, `<`, `≤`, `=`, `≠`, in a range, or "connected". A front-end shutter status PV is just another condition: the beamline's PLC-based protection system (BLEPS) handles the X-ray shutters themselves, so the watchdog only needs to react to their state.
+- **Pause** — `re_pause("immediate")`. If the RE is idle between plans, the queue is stopped instead so the next plan does not start.
+- **Auto-resume delay** — after all conditions recover, the scan resumes once this delay has passed.
+- **A scan paused mid-exposure** — area detectors stop their exposure when the RunEngine pauses (see [Area detectors and pause](#area-detectors-and-pause)).
+
+### Stop pumps while paused
+
+Tick **Stop pumps while paused** to also stop the microfluidic and syringe pumps for the duration of the pause:
+
+| When | What happens |
+|------|--------------|
+| A condition fails | The scan pauses, then `pump_stop()` runs in the RE environment. It saves the current **setpoints** (not readbacks) and sets them to 0: Fluigent channels 0–3 flow and pressure; for the PHD Ultra, whichever of `Infuse`/`Withdraw` is running gets its rate set to 0 and then its run flag set to 0, one after the other. A second stop never overwrites the saved setpoints with zeros. |
+| Conditions recover | `pump_restore()` restarts the pumps straight away with the saved non-zero setpoints (for the syringe: the rate, then the flag back to 1) and checks them. The **auto-resume delay is the pump settle time**: the scan resumes only after it has passed. |
+| The restore fails | The scan stays paused and the log shows a warning; fix the pumps and press **Restore pumps** to retry. |
+| It fails again while the pumps restart | The pumps are stopped again. |
+| The queue was stopped or aborted | The pumps stay stopped (the RE is no longer paused); use **Restore pumps** when you want them back. |
+
+The pump calls use `function_execute(run_in_background=True)`: a foreground call is refused while a plan is paused (the manager is not idle), a background task is not. The checkbox is off by default.
+
+The pump logic lives in the **devices file** (`PumpController`, instance `PumpGuard`, in the ASWAXS `devices_ASWAXS.py`); `re_startup_mongo.py` provides the generic `pump_stop()`, `pump_restore()`, `pump_status()` and `pump_forget()`. Profiles without a `PumpGuard` (e.g. the sim profile) treat them as a no-op. The saved setpoints live in the RE worker's memory — if the RE Manager restarts while the pumps are stopped, they stay stopped.
+
+### Area detectors and pause
+
+Pausing the RunEngine does not stop an exposure that is already running, and the HDF5 plugin then saves a frame the RunEngine throws away. The ASWAXS detectors (`ASWAXSAreaDetectorStopOnPause`, `ASWAXSAreaDetectorEiger` in the devices file) implement the bluesky `Pausable` protocol: `pause()` sets `Acquire=0`. The Eiger also switches `auto_save` off while paused, because its driver still delivers the stopped frame. The standalone script `test_pilatus_suspend.py` (not in the repo) exercised this on the real Pilatus.
+
+**Checkpoint after each frame.** A pause rewinds to the last checkpoint and replays everything since. A plan that takes a frame and then closes the shutter or sleeps, with its checkpoint only *before* the frame, would measure that frame again if the pause lands in the shutter/delay window — an extra file and a duplicate event. Custom plans should `yield from bps.checkpoint()` right **after** `trigger_and_read`.
+
+---
+
+## Plan source archive (download all plans)
+
+Plans sent with `script_upload` exist only as function objects in the RE worker; Python cannot return their source. Since this feature, `re_startup_mongo.py` calls `easy_bluesky_common.install_script_capture()`, which wraps the queue server's script loader so every script that executes successfully is saved to `~/.easy_bluesky/plan_sources/<time>_<hash>.py` on the RE computer (the same script is stored once; a newer upload of a plan wins; set `EASY_BLUESKY_PLAN_ARCHIVE=0` to disable, `EASY_BLUESKY_PLAN_SOURCES` to relocate).
+
+**File → Download Plans from RE Computer…** asks for a folder and writes a subfolder containing:
+
+- `uploaded/` — the archived scripts that define the live plans,
+- `files/` — plans defined in real files on the RE computer (e.g. `custom_plans.py`),
+- `MANIFEST.txt` — for each plan the file it came from and, where recorded, who uploaded it, from which computer, when and from which source file.
+
+Plans uploaded **before** the archive existed have no stored source; they are listed in the manifest as "source not available" with the uploader's computer so you can ask for the file. Uploading them again (after restarting the RE Manager with the new startup script) archives them.
+
+---
+
 ## Custom Scan Plans
 
 `custom_plans.py` (at the repo root) is a library of beamline-optimised scan plans that ships with EasyBluesky. The file is uploaded to the RE Manager alongside `re_startup_mongo.py` on every restart, so all plans are immediately available in the queue without any extra installation step.
@@ -1241,6 +1297,10 @@ All standard plans share the following keyword parameters:
 | `energy_xrf_scan` | Relative energy scan around a centre value with XRF measurement at each point; opens/closes a single Bluesky run |
 | `energy_nested_scan` | Run an arbitrary inner plan at each absolute energy in a list; optional undulator tracking |
 | `energy_nested_scan_relative` | Relative energy scan around a centre with configurable step, optional undulator tracking, and initial-energy restore |
+
+### Plans with inner loops: set the event count
+
+The progress bar and time estimate use the start document's `num_points` as the number of events. `bp.scan_nd` sets it from the cycler and then applies the plan's `md`, so a plan that loops over frames inside each position (e.g. `num_frame`) should pass the real total, for example `md["num_points"] = n_positions * num_frame`; otherwise the bar reaches 100 % early and the time left is wrong.
 
 ### Example
 
@@ -1761,11 +1821,17 @@ easy-bluesky/
 │   ├── peak_fit.py           # lmfit models (peaks, steps, background polynomials) + auto-guess
 │   ├── curve_fit_dialog.py   # Interactive parameter dialog (initial values, bounds, algorithm)
 │   ├── plot_tools.py         # Shared plot utilities (crosshair, smart_legend_position, norm combo)
-│   ├── pv_watchdog.py        # PV Watchdog tab
+│   ├── pv_watchdog.py        # PV Watchdog tab (conditions, auto-resume, optional pump stop/restore)
+│   ├── plan_provenance.py    # Where/when each plan was uploaded; overwrite warning
+│   ├── plan_summary.py       # Queue-row parameter summary + hover tooltip
+│   ├── plan_timing.py        # SQLite plan-duration history and estimates
+│   ├── version_info.py       # Version + git commit shown in the status bar / About
 │   ├── themes.py             # Theme definitions + stylesheet builder
 │   └── scripts/              # Bundled default scripts (copied to ~/.easy_bluesky/scripts/)
 │       ├── devices.py            ← edit this to add hardware (never overwritten)
 │       ├── re_startup_mongo.py   ← shared startup script (all profiles use this)
+│       ├── easy_bluesky_common.py ← RE-side helpers: scan numbers, upload provenance, plan source archive
+│       ├── custom_plans_template.py ← starting point for new plan files
 │       ├── existing_plans_and_devices.yaml
 │       ├── user_group_permissions.yaml
 │       ├── start_re_managers.sh
@@ -1805,6 +1871,21 @@ easy-bluesky/
 ---
 
 ## Changelog
+
+### 2026-11-03 → 2026-12-03 (queue list, devices editor, pump safety, plan archive)
+- **Feat: Download all plans from the RE computer** — RE-side archive of every `script_upload` (`plan_sources/`) and **File → Download Plans from RE Computer…** (`uploaded/`, `files/`, `MANIFEST.txt`). Plans uploaded before the archive existed are reported as missing with their recorded uploader.
+- **Feat: Watchdog stops and restores the pumps** — optional **Stop pumps while paused** for Fluigent channels 0–3 and the PHD Ultra (rate→0 then run flag→0; restore saved setpoints, auto-resume delay = settle time). Uses background `function_execute`, which runs while a plan is paused. Fluigent channels 2 and 3 added to the ASWAXS devices file.
+- **Feat: Area detectors stop their exposure on pause** — `Pausable` hook (`Acquire=0`) for the Pilatus, Eiger, PS1/SP8 and the sims; Eiger `auto_save` off while paused; HDF5 `warmup()` fallback for the Eiger priming error. Checkpoint-after-frame guidance for custom plans (extra frame after a pause).
+- **Feat: Devices editor** — **Open Local File…** and **Save As…**; a remote profile no longer pulls over the local copy automatically (the pull asks for confirmation and keeps a timestamped backup).
+- **Fix: Queue list unusable on long queues** — the list was cleared and rebuilt every poll (1 s). It is now rebuilt only when the queue changes, keeping scroll position, current row and selection.
+- **Feat: Queue list move up/down** — ▲/▼ buttons, Alt+Up/Alt+Down, context menu (`_plan_step_moves`).
+- **Feat: Plan upload provenance** — records host/user/source/time of every plan upload, shows it in the Devices & Plans tab and warns before replacing plans another computer uploaded.
+- **Feat: Version and git commit** in the status bar and About dialog (also for pip-installed copies).
+- **Feat: RE-side stale scan-number fix** — `easy_bluesky_common` (shared with the app): used numbers from `scan_nums.jsonl`/`plans_log.jsonl`/`scans_log.json`, reservations in `queued_scans.jsonl`; the plan log shows the number the run really used; loop re-queues and aborted plans get fresh numbers.
+- **Fix: Loop mode** — no extra cycle after the target count (counted from ZMQ start/stop documents); restarting an interrupted loop keeps the plan count; loading a queue file refreshes scan numbers and experiment metadata.
+- **Feat: Queue rows show all set plan parameters** (non-default, in plan-declared order, incl. list-scan motors) with a hover tooltip; editing a queued plan keeps its reserved scan number.
+- **Feat: Live PV updates toggle** in the Devices tab; CA subscriptions auto-pause while the tab is hidden; tweak buttons are blocked until a fresh readback.
+- **Fix: Devices tab freeze** — the on-connect `caget` runs in a background worker instead of the Qt main thread.
 
 ### 2026-10-28 / 2026-10-30 (data model, baseline, re-queue safety)
 
