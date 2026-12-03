@@ -1022,9 +1022,14 @@ class ZMQWorker(QObject):
                         self._reload_plans_requested = True
                         self._reload_not_before = time.monotonic() + 2.0
                 try:
+                    _step = "status"
+                    _t_call = time.monotonic()
                     with self._rm_lock:
                         status = self.rm.status()
+                        _step = "queue_get"
                         queue  = self.rm.queue_get()
+                    self._polls_ok = getattr(self, "_polls_ok", 0) + 1
+                    self._last_poll_error = None
 
                     # Trigger a background history fetch when scan count changes.
                     # history_get() can return 100s of KB (json.loads holds GIL
@@ -1165,10 +1170,13 @@ class ZMQWorker(QObject):
                         if _key != getattr(self, "_last_poll_error", None):
                             self._last_poll_error = _key
                             self.console_updated.emit(
-                                "[EasyBluesky] Poll failed, disconnecting:\n"
+                                f"[EasyBluesky] Poll failed in {locals().get('_step', '?')} after "
+                                f"{time.monotonic() - locals().get('_t_call', time.monotonic()):.1f} s "
+                                f"({getattr(self, '_polls_ok', 0)} polls ok since last failure), disconnecting:\n"
                                 + "".join(_tb.format_exception(
                                     type(_poll_exc), _poll_exc,
                                     _poll_exc.__traceback__)[-6:]))
+                        self._polls_ok = 0
                         self.rm = None
                         self.disconnected.emit()
             time.sleep(self._poll_interval)
