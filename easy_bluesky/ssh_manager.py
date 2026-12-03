@@ -306,6 +306,12 @@ def restart_re_manager(settings: dict, profile: dict) -> tuple:
             f"kill $(cat {pid_file} 2>/dev/null) 2>/dev/null; "
             f"rm -f {pid_file}; "
             f"pkill -f 'procServ.*{ctrl_port}' 2>/dev/null; "
+            # The pid file may be gone (tmp cleaner) and procServ's own port
+            # (not the control port) is what its command line contains, so also
+            # match by that and by the manager's control-port argument.  The
+            # [x] bracket trick keeps the pattern from matching this shell.
+            f"pkill -f '[p]rocServ.*-n {instance_name} ' 2>/dev/null; "
+            f"pkill -f '[s]tart-re-manager.*tcp://[*]:{ctrl_port} ' 2>/dev/null; "
             # 2. Kill the RE Manager process bound to THIS profile's control port
             f"_pids=$(lsof -t -i:{ctrl_port} 2>/dev/null || fuser {ctrl_port}/tcp 2>/dev/null); "
             f"[ -n \"$_pids\" ] && kill $_pids 2>/dev/null; "
@@ -340,6 +346,19 @@ def restart_re_manager(settings: dict, profile: dict) -> tuple:
         )
         _, stdout, stderr = client.exec_command(run_cmd, timeout=15)
         stdout.channel.recv_exit_status()
+        # procServ creates its log file immediately; if it is missing the launch
+        # failed silently (typically the old instance still holds the ports).
+        time.sleep(2)
+        _, chk, _ = client.exec_command(
+            f"[ -e {log_file} ] && echo LOG_OK || echo LOG_MISSING", timeout=10)
+        if "LOG_MISSING" in chk.read().decode():
+            client.close()
+            return False, (
+                f"RE Manager (profile: {profile_name}) did not start: {log_file} was not "
+                f"created. An old instance probably still holds ports {ctrl_port}/"
+                f"{procserv_port}. On the RE computer run: "
+                f"pkill -f 'procServ.*-n {instance_name} '; "
+                f"pkill -f 'start-re-manager.*{ctrl_port}'  and restart again.")
         client.close()
         env_note = f" (conda env: {settings['conda_env']})" if settings.get("conda_env") else ""
         return True, f"RE Manager (profile: {profile_name}) restarted on remote host{env_note}"
@@ -375,6 +394,8 @@ def stop_re_manager(settings: dict, profile: dict) -> tuple:
                 f"  rm -f {pid_file}; "
                 f"fi; "
                 f"pkill -f 'procServ.*{ctrl_port}' 2>/dev/null; "
+                f"pkill -f '[p]rocServ.*-n RE-{profile_name} ' 2>/dev/null; "
+                f"pkill -f '[s]tart-re-manager.*tcp://[*]:{ctrl_port} ' 2>/dev/null; "
                 f"_pids=$(lsof -t -i:{ctrl_port} 2>/dev/null || fuser {ctrl_port}/tcp 2>/dev/null); "
                 f"[ -n \"$_pids\" ] && kill $_pids 2>/dev/null; "
                 f"sleep 1; "
