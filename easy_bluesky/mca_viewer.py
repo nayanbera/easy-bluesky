@@ -156,6 +156,7 @@ class MCAViewerWindow(QMainWindow):
 
         # Fitted Gaussian curves — list of (popt_channels, (r,g,b))
         self._fit_params: list = []
+        self._fit_windows: list = []   # (lo, hi) channel windows used by the last fit
         self._fit_curve_items: list = []
 
         # Energy calibration (eV): E = _calo + _cals * channel
@@ -389,6 +390,7 @@ class MCAViewerWindow(QMainWindow):
         self._spin_ka.wheelEvent = lambda e: e.ignore()
         self._spin_ka.valueChanged.connect(self._on_cal_channels_changed)
         gcl.addWidget(self._spin_ka)
+        self._ka_lo, self._ka_hi = self._make_fit_range_row(gcl, "Kα fit range")
 
         gcl.addWidget(QLabel(f"Mn Kβ  ({_FE55_KB_EV:.1f} eV)"))
         self._spin_kb = QDoubleSpinBox()
@@ -399,9 +401,12 @@ class MCAViewerWindow(QMainWindow):
         self._spin_kb.wheelEvent = lambda e: e.ignore()
         self._spin_kb.valueChanged.connect(self._on_cal_channels_changed)
         gcl.addWidget(self._spin_kb)
+        self._kb_lo, self._kb_hi = self._make_fit_range_row(gcl, "Kβ fit range")
 
         btn_fit = QPushButton("Auto-fit peaks")
-        btn_fit.setToolTip("Fit Gaussians to Mn Kα/Kβ peaks (requires scipy)")
+        btn_fit.setToolTip("Fit Gaussians to Mn Kα/Kβ peaks (requires scipy).\n"
+                           "Use the fit ranges above to restrict each fit to a channel "
+                           "window; leave both at 0 for automatic (±60 ch around the peak).")
         btn_fit.clicked.connect(self._on_autofit_fe55)
         gcl.addWidget(btn_fit)
 
@@ -435,6 +440,33 @@ class MCAViewerWindow(QMainWindow):
         gcl.addLayout(row)
 
         return gc
+
+    def _make_fit_range_row(self, layout, label: str):
+        """Row 'label  [lo] – [hi] ch' for a peak-fit window; 0/0 = automatic."""
+        row = QHBoxLayout()
+        lbl = QLabel(label)
+        lbl.setStyleSheet("color:#aaa; font-size:10px;")
+        row.addWidget(lbl)
+        spins = []
+        for tip in ("Lower channel of the fit window (0 = automatic)",
+                    "Upper channel of the fit window (0 = automatic)"):
+            sp = QDoubleSpinBox()
+            sp.setRange(0, 65535)
+            sp.setDecimals(0)
+            sp.setSpecialValueText("auto")
+            sp.setToolTip(tip)
+            sp.wheelEvent = lambda e: e.ignore()
+            sp.valueChanged.connect(self._save_settings)
+            row.addWidget(sp)
+            spins.append(sp)
+        layout.addLayout(row)
+        return spins[0], spins[1]
+
+    @staticmethod
+    def _range_of(lo_spin, hi_spin):
+        """(lo, hi) in channels, or None when the range is automatic/invalid."""
+        lo, hi = int(lo_spin.value()), int(hi_spin.value())
+        return (lo, hi) if hi > lo else None
 
     def _build_roi_table(self) -> QTableWidget:
         cols = ["#", "Show", "Color", "Name", "Lo Ch", "Hi Ch", "Lo keV", "Hi keV", "Counts", "Del"]
@@ -930,6 +962,12 @@ class MCAViewerWindow(QMainWindow):
             self._spin_preset.setValue(float(saved['preset']))
         if saved.get('log_y'):
             self._chk_logy.setChecked(True)
+        _fr = saved.get('fit_ranges')
+        if isinstance(_fr, list) and len(_fr) == 4:
+            for _w, _v in zip((self._ka_lo, self._ka_hi, self._kb_lo, self._kb_hi), _fr):
+                _w.blockSignals(True)
+                _w.setValue(float(_v))
+                _w.blockSignals(False)
         hdf_prefix = saved.get('hdf_prefix', '')
         if hdf_prefix:
             self._hdf_prefix_edit.setText(hdf_prefix)
@@ -943,26 +981,37 @@ class MCAViewerWindow(QMainWindow):
             'log_y':      self._chk_logy.isChecked(),
             'show_kev':   self._chk_kev.isChecked(),
             'hdf_prefix': self._hdf_prefix,
+            'fit_ranges': [int(w.value()) for w in (
+                self._ka_lo, self._ka_hi, self._kb_lo, self._kb_hi)],
         })
         _save_settings(settings)
 
     # ── Fe-55 calibration ─────────────────────────────────────────────────────
 
     def _fit_gaussian_centroid(self, counts: np.ndarray, center: int,
-                               half_win: int = 60) -> tuple:
+                               half_win: int = 60, window=None) -> tuple:
         """Return (centroid_ch, popt) or (None, None) on failure.
-        popt = [amplitude, mu_ch, sigma_ch]."""
-        lo = max(0, center - half_win)
-        hi = min(len(counts), center + half_win)
+        popt = [amplitude, mu_ch, sigma_ch].  *window* = (lo, hi) channels overrides
+        the ±half_win window around *center*."""
+        if window is not None:
+            lo = max(0, int(window[0]))
+            hi = min(len(counts), int(window[1]) + 1)
+        else:
+            lo = max(0, center - half_win)
+            hi = min(len(counts), center + half_win)
+        if hi - lo < 4:
+            return None, None
         x = np.arange(lo, hi, dtype=float)
         y = counts[lo:hi].astype(float)
         if y.max() < 5:
             return None, None
+        if window is not None:
+            center = lo + int(np.argmax(y))
         try:
             def _gauss(x, amp, mu, sig):
                 return amp * np.exp(-0.5 * ((x - mu) / sig) ** 2)
-            p0 = [y.max(), float(center), 10.0]
-            bounds = ([0, lo, 0.5], [y.max() * 2, hi, half_win])
+            p0 = [y.max(), float(center), min(10.0, max(1.0, (hi - lo) / 4))]
+            bounds = ([0, lo, 0.5], [y.max() * 2, hi, max(half_win, hi - lo)])
             popt, _ = _curve_fit(_gauss, x, y, p0=p0, bounds=bounds, maxfev=5000)
             return float(popt[1]), popt
         except Exception:
@@ -976,19 +1025,43 @@ class MCAViewerWindow(QMainWindow):
             self._set_status("⚠ No spectrum loaded", "#e05050")
             return
         counts = self._last_counts
-        # Use relaxed thresholds — Mn Kβ is only ~13.5 % of Kα intensity
-        peaks, props = _find_peaks(counts, height=counts.max() * 0.05,
-                                   distance=20, prominence=counts.max() * 0.02)
-        if len(peaks) < 2:
-            self._set_status("⚠ Could not find two peaks for Fe-55 calibration",
-                             "#e05050")
-            return
-        # Take the two tallest peaks
-        heights = props['peak_heights']
-        top2 = peaks[np.argsort(heights)[-2:]]
-        ka_ch, kb_ch = sorted(top2)
-        ka_fit, ka_popt = self._fit_gaussian_centroid(counts, ka_ch)
-        kb_fit, kb_popt = self._fit_gaussian_centroid(counts, kb_ch)
+        ka_rng = self._range_of(self._ka_lo, self._ka_hi)
+        kb_rng = self._range_of(self._kb_lo, self._kb_hi)
+
+        def _peak_in(rng):
+            lo, hi = max(0, rng[0]), min(len(counts), rng[1] + 1)
+            return lo + int(np.argmax(counts[lo:hi])) if hi > lo else None
+
+        ka_ch = _peak_in(ka_rng) if ka_rng else None
+        kb_ch = _peak_in(kb_rng) if kb_rng else None
+        if ka_ch is None or kb_ch is None:
+            # Use relaxed thresholds — Mn Kβ is only ~13.5 % of Kα intensity
+            peaks, props = _find_peaks(counts, height=counts.max() * 0.05,
+                                       distance=20, prominence=counts.max() * 0.02)
+            order = np.argsort(props['peak_heights'])[::-1]   # tallest first
+            ranked = [int(peaks[i]) for i in order]
+            if ka_ch is None and kb_ch is None:
+                if len(ranked) < 2:
+                    self._set_status("⚠ Could not find two peaks for Fe-55 calibration",
+                                     "#e05050")
+                    return
+                ka_ch, kb_ch = sorted(ranked[:2])
+            elif ka_ch is None:      # Kβ given: Kα is the tallest peak below it
+                cand = [c for c in ranked if c < kb_ch - 10]
+                if not cand:
+                    self._set_status("⚠ No Kα peak found below the Kβ range", "#e05050")
+                    return
+                ka_ch = cand[0]
+            else:                    # Kα given: Kβ is the tallest peak above it
+                cand = [c for c in ranked if c > ka_ch + 10]
+                if not cand:
+                    self._set_status("⚠ No Kβ peak found above the Kα range", "#e05050")
+                    return
+                kb_ch = cand[0]
+        ka_fit, ka_popt = self._fit_gaussian_centroid(counts, ka_ch, window=ka_rng)
+        kb_fit, kb_popt = self._fit_gaussian_centroid(counts, kb_ch, window=kb_rng)
+        ka_win = ka_rng or (ka_ch - 60, ka_ch + 60)
+        kb_win = kb_rng or (kb_ch - 60, kb_ch + 60)
 
         # Block spinbox signals while updating both values to avoid
         # _on_cal_channels_changed firing with a partially-updated state
@@ -1003,10 +1076,13 @@ class MCAViewerWindow(QMainWindow):
         self._on_cal_channels_changed()   # fire once with both values set
 
         self._fit_params = []
+        self._fit_windows = []
         if ka_popt is not None:
             self._fit_params.append((ka_popt, self._color_for_channel(ka_fit)))
+            self._fit_windows.append(ka_win)
         if kb_popt is not None:
             self._fit_params.append((kb_popt, self._color_for_channel(kb_fit)))
+            self._fit_windows.append(kb_win)
         self._draw_fit_curves()
         self._update_fit_report(ka_popt, kb_popt)
 
@@ -1073,6 +1149,17 @@ class MCAViewerWindow(QMainWindow):
                 pen=pg.mkPen(color=(r, g, b, 255), width=1.5))
             self._plot_widget.addItem(vline, ignoreBounds=True)
             self._fit_curve_items.append(vline)
+
+        # Shaded band for each fit window so the range that was fitted is visible
+        for (wlo, whi), (_popt, rgb) in zip(self._fit_windows, self._fit_params):
+            xs = self._channels_or_kev(np.array([wlo, whi], dtype=float))
+            band = pg.LinearRegionItem(
+                values=(float(xs[0]), float(xs[1])), movable=False,
+                brush=pg.mkBrush(int(rgb[0]), int(rgb[1]), int(rgb[2]), 30),
+                pen=pg.mkPen(int(rgb[0]), int(rgb[1]), int(rgb[2]), 90))
+            band.setZValue(-10)
+            self._plot_widget.addItem(band, ignoreBounds=True)
+            self._fit_curve_items.append(band)
 
         visible = self._chk_show_fit.isChecked()
         for item in self._fit_curve_items:
