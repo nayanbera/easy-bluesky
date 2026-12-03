@@ -1029,6 +1029,7 @@ class ZMQWorker(QObject):
                         _step = "queue_get"
                         queue  = self.rm.queue_get()
                     self._polls_ok = getattr(self, "_polls_ok", 0) + 1
+                    self._poll_timeouts = 0
                     self._last_poll_error = None
 
                     # Trigger a background history fetch when scan count changes.
@@ -1162,6 +1163,19 @@ class ZMQWorker(QObject):
                     except _queue.Empty:
                         pass
                 except Exception as _poll_exc:
+                    # A request timeout while the RE worker runs a foreground task
+                    # (e.g. get_device_pvnames on a slow devices file) is not a lost
+                    # connection: keep polling and only give up after several in a row.
+                    if (type(_poll_exc).__name__ == "RequestTimeoutError"
+                            and not self._is_connecting):
+                        self._poll_timeouts = getattr(self, "_poll_timeouts", 0) + 1
+                        if self._poll_timeouts < 4:
+                            if self._poll_timeouts == 1:
+                                self.console_updated.emit(
+                                    "[EasyBluesky] RE Manager did not answer in time "
+                                    "(busy?) — retrying before disconnecting\n")
+                            continue
+                    self._poll_timeouts = 0
                     if not self._is_connecting:
                         # Say why — otherwise the app just shows "disconnected"
                         # and reconnects in a loop with no hint of the cause.
