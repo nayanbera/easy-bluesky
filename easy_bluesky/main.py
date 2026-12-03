@@ -1184,6 +1184,8 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act_edit_dev = file_menu.addAction("Edit Devices File…")
         act_edit_dev.triggered.connect(self._on_edit_devices)
+        act_edit_attr = file_menu.addAction("Edit Detector Attribute Files…")
+        act_edit_attr.triggered.connect(self._on_edit_attribute_files)
         act_dl_plans = file_menu.addAction("Download Plans from RE Computer…")
         act_dl_plans.triggered.connect(self._on_download_plans)
         act_gen_sim = file_menu.addAction("Generate Sim Devices…")
@@ -2569,6 +2571,18 @@ class MainWindow(QMainWindow):
         from .devices_editor import DevicesEditorDialog
         dlg = DevicesEditorDialog(self._conn_settings, self)
         dlg.exec()
+
+    def _on_edit_attribute_files(self):
+        """Open the detector attribute (NDAttributes XML) editor."""
+        from .attribute_editor import AttributeEditorDialog
+        dlg = getattr(self, "_attr_editor", None)
+        if dlg is None:
+            dlg = AttributeEditorDialog(parent=self)
+            self._attr_editor = dlg
+        if not dlg.isVisible():
+            dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _on_download_plans(self):
         """Save the source of every plan in the RE Manager to a local folder."""

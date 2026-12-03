@@ -25,6 +25,7 @@ A PyQt6 desktop application for controlling and monitoring Bluesky experiments v
 - **Smart Legend Positioning** — After each plot update in the Live Viewer, MongoDB Browser, and HDF5 Viewer, the legend automatically moves to the emptiest quadrant of the view. Legends are also draggable — click and drag to pin them anywhere on the plot.
 - **Curve Fitting** — Interactive lmfit-powered curve fitting in both the HDF5 Viewer and MongoDB Browser. The non-modal Curve Fit dialog displays a live preview curve on the plot the moment it opens, and the preview updates in real time as you edit parameters. Run Fit refines the model and updates the table with fitted values. Choose from 5 peak models, 4 step/interface models, 4 polynomial background terms, and 6 minimisation algorithms. Fit parameters are saved **per dataset** (keyed by run UIDs + x/y fields) — re-opening the dialog for the same data automatically restores the last fit and shows the full results table without clicking Fit again. Export fitted parameters and curves to CSV, or copy the results text to the clipboard.
 - **MCA Viewer calibration** — Fe-55 energy calibration (Mn Kα/Kβ → gain/offset, optionally written to the IOC `CALO`/`CALS` PVs) with an optional **fit range in channels** for each peak, so the Gaussian fit can be restricted to a window around the peak.
+- **Detector Attribute Editor** — Edit the areaDetector NDAttributes XML files (`*_Attributes.xml`) in a table instead of a text editor: add, duplicate, delete and reorder attributes and section comments, filter, see errors and duplicate names highlighted, check that the PVs exist and show their live value, copy attributes to the other detectors' files in the folder. **File → Edit Detector Attribute Files…** or **Edit…** in the MCA Viewer.
 - **Find / Replace** — Floating find bar (Ctrl+F) in the Plan Builder Code Editor, Devices Editor, and RE Console. Ctrl+R opens find-and-replace in editable editors.
 - **ESAF Integration** — Import Experiment Safety Assessment Forms (ESAFs) from a local PDF, a REST server, or manual entry. Auto-generates the beamline folder structure and injects ESAF metadata into every plan. The picker includes a **technique dropdown** to filter ESAFs by technique (selection is persisted per profile across sessions) and a **client-side regex search** that matches any field — PI name, title, ESAF ID, users, and more. Attach arbitrary **extra fields** (custom key-value pairs) to any ESAF — empty for older entries, editable from the picker or via the REST API. Includes a standalone FastAPI admin server with MongoDB or SQLite backend.
 - **Remote Data Root** — Per-profile setting for the Linux RE machine's data root directory. Automatically propagated to every plan as `remote_exp_dir` so area detectors can write HDF files to the correct network path without manual entry each run.
@@ -893,6 +894,22 @@ Under each peak box there is a **fit range** row with a lower and an upper chann
 | one peak set, the other `auto` | Kβ given → Kα is the tallest peak below it; Kα given → Kβ is the tallest peak above it |
 
 Use a range when the automatic window picks up the neighbouring peak (peaks close together, e.g. a low gain) or noise. The fitted windows are shaded on the plot in the colour of the peak, and the ranges are remembered between sessions. Ranges are in **channels** (not keV); a window narrower than four channels is rejected and the fit reports "failed".
+
+---
+
+## Detector Attribute Editor
+
+The areaDetector plugins write the values of the PVs listed in an NDAttributes XML file into every image or HDF5 file (`XRF_Attributes.xml`, `Pil300K_Attributes.xml`, …). The **Detector Attribute Editor** (**File → Edit Detector Attribute Files…**, or **Edit…** in the MCA Viewer's *XRF attribute file* panel) edits those files as a table.
+
+- **Folder / file:** pick the folder that holds the `*_Attributes.xml` files; every file in it with an `<Attributes>` root is listed (other XML such as the HDF5 `layout.xml` is not). The last folder and file are remembered.
+- **Table:** one row per attribute — *Name*, *Type* (`EPICS_PV`, `PARAM`, `FUNCTION`, `CONSTANT`), *Source (PV)*, *DBR type* (or *datatype* for `PARAM`), *Description* — and one shaded row per section comment (`<!--Beamline motors-->`). Edit cells directly; the type and DBR columns are drop-downs.
+- **Buttons:** **+ Attribute** / **+ Section** insert below the selected row, **Duplicate**, **Delete**, **▲ ▼** move the selected rows (blocks move together), **Filter** searches name, PV and description.
+- **Validation:** red = error (empty name or source, unknown type), amber = warning (duplicate name, characters that are not letters/digits/`_` in a name, unusual PV name). Hover a row for the reason. Duplicate names are real — only one value ends up in the data.
+- **Check PVs:** connects to the PVs of the selected rows (all rows if none is selected) at once and shows `✓ <value>` or `✗ not connected` in the *Live value* column — a quick way to find mistyped PVs or an IOC that is down. Needs `pyepics` and network access to the IOCs.
+- **Copy to other files…:** adds the selected attributes to other attribute files in the folder (an attribute with the same name is replaced in place, new ones are appended) — e.g. a new motor or temperature PV for every detector.
+- **Save:** writes one element per line with a fixed field order (comments and unknown XML attributes are kept; extra blank lines/odd indentation are normalised). A timestamped backup goes to `~/.easy_bluesky/attr_backups/`, the file is replaced atomically, and if the file was changed by someone else since you opened it you are asked before it is overwritten. Re-load the attributes file in the detector IOC afterwards so the change takes effect.
+
+The **XRF attribute file** panel of the MCA Viewer (previous section) is the shortcut for the most common change, a new detector prefix; the editor is for everything else.
 
 ---
 
@@ -1907,6 +1924,7 @@ easy-bluesky/
 ## Changelog
 
 ### 2026-11-03 → 2026-12-03 (queue list, devices editor, pump safety, plan archive)
+- **Feat: Detector Attribute Editor** — table editor for the `*_Attributes.xml` NDAttributes files (`attribute_editor.py`, `attribute_file.py`): add/duplicate/delete/reorder attributes and sections, validation, live PV check, copy to other files, backup + atomic save, external-change guard. File menu and MCA Viewer **Edit…** button.
 - **Feat: MCA Viewer updates the XRF prefix in the NDAttributes XML** — new panel to rewrite the `XRF_*` PV prefix (only those attributes) when a new detector comes from the pool; manual or automatic on connect, local timestamped backup, atomic write (`xrf_attributes.py`).
 - **Feat: MCA Viewer Fe-55 calibration fit range** — optional lower/upper channel window for the Kα and Kβ Gaussian fits (`auto` = ±60 ch around the peak); the fitted windows are shaded on the plot and the ranges persist in the MCA viewer settings.
 - **Feat: Download all plans from the RE computer** — RE-side archive of every `script_upload` (`plan_sources/`) and **File → Download Plans from RE Computer…** (`uploaded/`, `files/`, `MANIFEST.txt`). Plans uploaded before the archive existed are reported as missing with their recorded uploader.

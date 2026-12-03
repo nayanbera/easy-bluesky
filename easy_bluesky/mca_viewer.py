@@ -368,8 +368,13 @@ class MCAViewerWindow(QMainWindow):
         btn_upd = QPushButton("Update now")
         btn_upd.setToolTip("Replace the XRF prefix in the file (asks first)")
         btn_upd.clicked.connect(lambda: self._update_attr_file(ask=True))
+        btn_edit = QPushButton("Edit…")
+        btn_edit.setToolTip("Open the detector attribute file editor (table view of all "
+                            "attributes) on this file's folder")
+        btn_edit.clicked.connect(self._on_edit_attr_files)
         btn_row.addWidget(btn_check)
         btn_row.addWidget(btn_upd)
+        btn_row.addWidget(btn_edit)
         gl.addLayout(btn_row)
 
         self._attr_status = QLabel("")
@@ -377,6 +382,19 @@ class MCAViewerWindow(QMainWindow):
         self._attr_status.setStyleSheet("color:#888; font-size:10px;")
         gl.addWidget(self._attr_status)
         return g
+
+    def _on_edit_attr_files(self):
+        from .attribute_editor import AttributeEditorDialog
+        path = self._attr_path_edit.text().strip()
+        dlg = getattr(self, "_attr_editor", None)
+        if dlg is None:
+            dlg = AttributeEditorDialog(parent=None)
+            self._attr_editor = dlg
+        if path and Path(path).exists():
+            dlg.open_path(path)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _on_browse_attr_file(self):
         start = self._attr_path_edit.text().strip()
