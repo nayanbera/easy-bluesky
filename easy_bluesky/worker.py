@@ -1156,8 +1156,19 @@ class ZMQWorker(QObject):
                                 self.scan_stop_doc.emit(doc)
                     except _queue.Empty:
                         pass
-                except Exception:
+                except Exception as _poll_exc:
                     if not self._is_connecting:
+                        # Say why — otherwise the app just shows "disconnected"
+                        # and reconnects in a loop with no hint of the cause.
+                        import traceback as _tb
+                        _key = f"{type(_poll_exc).__name__}: {_poll_exc}"
+                        if _key != getattr(self, "_last_poll_error", None):
+                            self._last_poll_error = _key
+                            self.console_updated.emit(
+                                "[EasyBluesky] Poll failed, disconnecting:\n"
+                                + "".join(_tb.format_exception(
+                                    type(_poll_exc), _poll_exc,
+                                    _poll_exc.__traceback__)[-6:]))
                         self.rm = None
                         self.disconnected.emit()
             time.sleep(self._poll_interval)
