@@ -587,6 +587,15 @@ class DevicesPlansTab(QWidget):
         status_row.addWidget(self._chk_poll_sim)
         vlay.addLayout(status_row)
 
+        # Shown while the PV names come from the saved copy (a plan is running)
+        self._cache_banner = QLabel("")
+        self._cache_banner.setWordWrap(True)
+        self._cache_banner.setStyleSheet(
+            "font-size: 11px; color: #e8c44a; background: rgba(232,196,74,0.12); "
+            "border: 1px solid rgba(232,196,74,0.45); border-radius: 3px; padding: 3px 6px;")
+        self._cache_banner.setVisible(False)
+        vlay.addWidget(self._cache_banner)
+
         self._search_box = QLineEdit()
         self._search_box.setPlaceholderText("Search devices…")
         self._search_box.setClearButtonEnabled(True)
@@ -810,7 +819,21 @@ class DevicesPlansTab(QWidget):
                     any_visible = True
             group.setHidden(not any_visible)
 
+    def on_pv_names_cached(self):
+        """The PV names just applied came from the saved copy because a plan is running."""
+        missing = sorted(d for d in self._device_items if d not in self._pv_map_cache)
+        txt = ("A plan is running: the PV names shown are the ones saved at the last "
+               "fetch. Fresh names are fetched automatically when the plan finishes.")
+        if missing:
+            shown = ", ".join(missing[:6]) + (f" … (+{len(missing) - 6})" if len(missing) > 6 else "")
+            txt += (f"\nDevices added since then have no values until it does: {shown}.")
+        else:
+            txt += "\nDevices added or renamed since then show no values until it does."
+        self._cache_banner.setText(txt)
+        self._cache_banner.setVisible(True)
+
     def setup_epics_monitors(self, pv_map: dict):
+        self._cache_banner.setVisible(False)       # fresh names (on_pv_names_cached re-shows)
         """Receive PV name map, create signal sub-rows and open CA monitors.
 
         Partitions devices into two groups:

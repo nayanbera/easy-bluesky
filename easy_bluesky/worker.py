@@ -648,6 +648,7 @@ class ZMQWorker(QObject):
     device_read_error       = Signal(str)
     pv_names_ready          = Signal(dict)
     pv_names_error          = Signal(str)
+    pv_names_cached         = Signal()     # the last pv_names_ready came from the saved copy
     plan_origins_ready      = Signal(dict)   # {plan: origin} from get_plan_origins
     sim_device_set_done     = Signal(str, bool, str)  # dev_name, success, msg
     pump_action_done        = Signal(str, bool, object)  # action, success, result dict
@@ -1592,6 +1593,7 @@ class ZMQWorker(QObject):
             cached = self._load_pv_names_cache()
             if cached:
                 self.pv_names_ready.emit(cached)
+                self.pv_names_cached.emit()
             else:
                 # Wording matches the "manager busy" checks in main/devices tab, which
                 # treat it as transient (no re-upload, no error state).
