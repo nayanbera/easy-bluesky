@@ -1191,7 +1191,8 @@ class ZMQWorker(QObject):
         out = ["  --- thread dump ---\n"]
         for tid, frame in _sys._current_frames().items():
             out.append(f"  [{names.get(tid, tid)}]\n")
-            for fs in _tb.extract_stack(frame)[-depth:]:
+            _d = 16 if names.get(tid) == "MainThread" else depth
+            for fs in _tb.extract_stack(frame)[-_d:]:
                 out.append(f"    {Path(fs.filename).name}:{fs.lineno} {fs.name}\n")
         return "".join(out)
 
