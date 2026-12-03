@@ -24,6 +24,7 @@ A PyQt6 desktop application for controlling and monitoring Bluesky experiments v
 - **Custom Scan Plans** — A library of beamline-optimised scan plans (`custom_plans.py`) that ship with the app. Every plan guarantees `image_mode='Single'` at each detector step, saves and restores `acquire_time` (even on abort), and accepts `hdf_autosave=False` to suppress HDF file writing for alignment scans without permanently changing detector configuration.
 - **Smart Legend Positioning** — After each plot update in the Live Viewer, MongoDB Browser, and HDF5 Viewer, the legend automatically moves to the emptiest quadrant of the view. Legends are also draggable — click and drag to pin them anywhere on the plot.
 - **Curve Fitting** — Interactive lmfit-powered curve fitting in both the HDF5 Viewer and MongoDB Browser. The non-modal Curve Fit dialog displays a live preview curve on the plot the moment it opens, and the preview updates in real time as you edit parameters. Run Fit refines the model and updates the table with fitted values. Choose from 5 peak models, 4 step/interface models, 4 polynomial background terms, and 6 minimisation algorithms. Fit parameters are saved **per dataset** (keyed by run UIDs + x/y fields) — re-opening the dialog for the same data automatically restores the last fit and shows the full results table without clicking Fit again. Export fitted parameters and curves to CSV, or copy the results text to the clipboard.
+- **MCA Viewer calibration** — Fe-55 energy calibration (Mn Kα/Kβ → gain/offset, optionally written to the IOC `CALO`/`CALS` PVs) with an optional **fit range in channels** for each peak, so the Gaussian fit can be restricted to a window around the peak.
 - **Find / Replace** — Floating find bar (Ctrl+F) in the Plan Builder Code Editor, Devices Editor, and RE Console. Ctrl+R opens find-and-replace in editable editors.
 - **ESAF Integration** — Import Experiment Safety Assessment Forms (ESAFs) from a local PDF, a REST server, or manual entry. Auto-generates the beamline folder structure and injects ESAF metadata into every plan. The picker includes a **technique dropdown** to filter ESAFs by technique (selection is persisted per profile across sessions) and a **client-side regex search** that matches any field — PI name, title, ESAF ID, users, and more. Attach arbitrary **extra fields** (custom key-value pairs) to any ESAF — empty for older entries, editable from the picker or via the REST API. Includes a standalone FastAPI admin server with MongoDB or SQLite backend.
 - **Remote Data Root** — Per-profile setting for the Linux RE machine's data root directory. Automatically propagated to every plan as `remote_exp_dir` so area detectors can write HDF files to the correct network path without manual entry each run.
@@ -859,6 +860,28 @@ easy-bluesky
 ```
 
 Open the **HDF5 Viewer** tab; everything else can be ignored. Users at the beamline export their data once, copy the `.h5` file to a USB drive or network share, and open it at home.
+
+---
+
+## MCA Viewer — Fe-55 calibration
+
+The **Calibrate — Fe-55** panel of the MCA Viewer converts channels to energy from the Mn Kα (5898.8 eV) and Mn Kβ (6490.5 eV) lines of an Fe-55 source:
+
+1. Acquire a spectrum with the source in place.
+2. Press **Auto-fit peaks**. Gaussians are fitted to the Kα and Kβ peaks; their centres fill the two channel boxes and the gain (eV/ch) and offset (eV) are computed from the two points. The fit overlay, centres and σ/FWHM are shown on the plot and in the report.
+3. **Apply** uses the calibration in the viewer (keV axis); **→ IOC** writes it to the IOC `CALO`/`CALS` PVs; **Clear** reverts to the IOC calibration.
+
+### Fit range (channels)
+
+Under each peak box there is a **fit range** row with a lower and an upper channel box (`auto` = 0).
+
+| Setting | Behaviour |
+|---|---|
+| both `auto` (default) | peaks are found automatically; each fit uses ±60 channels around the peak |
+| lower/upper channel set | the Gaussian is fitted only inside that window; the start value is the highest point in it |
+| one peak set, the other `auto` | Kβ given → Kα is the tallest peak below it; Kα given → Kβ is the tallest peak above it |
+
+Use a range when the automatic window picks up the neighbouring peak (peaks close together, e.g. a low gain) or noise. The fitted windows are shaded on the plot in the colour of the peak, and the ranges are remembered between sessions. Ranges are in **channels** (not keV); a window narrower than four channels is rejected and the fit reports "failed".
 
 ---
 
@@ -1873,6 +1896,7 @@ easy-bluesky/
 ## Changelog
 
 ### 2026-11-03 → 2026-12-03 (queue list, devices editor, pump safety, plan archive)
+- **Feat: MCA Viewer Fe-55 calibration fit range** — optional lower/upper channel window for the Kα and Kβ Gaussian fits (`auto` = ±60 ch around the peak); the fitted windows are shaded on the plot and the ranges persist in the MCA viewer settings.
 - **Feat: Download all plans from the RE computer** — RE-side archive of every `script_upload` (`plan_sources/`) and **File → Download Plans from RE Computer…** (`uploaded/`, `files/`, `MANIFEST.txt`). Plans uploaded before the archive existed are reported as missing with their recorded uploader.
 - **Feat: Watchdog stops and restores the pumps** — optional **Stop pumps while paused** for Fluigent channels 0–3 and the PHD Ultra (rate→0 then run flag→0; restore saved setpoints, auto-resume delay = settle time). Uses background `function_execute`, which runs while a plan is paused. Fluigent channels 2 and 3 added to the ASWAXS devices file.
 - **Feat: Area detectors stop their exposure on pause** — `Pausable` hook (`Acquire=0`) for the Pilatus, Eiger, PS1/SP8 and the sims; Eiger `auto_save` off while paused; HDF5 `warmup()` fallback for the Eiger priming error. Checkpoint-after-frame guidance for custom plans (extra frame after a pause).
