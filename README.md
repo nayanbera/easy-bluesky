@@ -871,6 +871,17 @@ The **Calibrate — Fe-55** panel of the MCA Viewer converts channels to energy 
 2. Press **Auto-fit peaks**. Gaussians are fitted to the Kα and Kβ peaks; their centres fill the two channel boxes and the gain (eV/ch) and offset (eV) are computed from the two points. The fit overlay, centres and σ/FWHM are shown on the plot and in the report.
 3. **Apply** uses the calibration in the viewer (keV axis); **→ IOC** writes it to the IOC `CALO`/`CALS` PVs; **Clear** reverts to the IOC calibration.
 
+### XRF attribute file — keep the detector prefix current
+
+A detector from the pool comes with a new IOC prefix, and the areaDetector NDAttributes XML (e.g. `XRF_Attributes.xml`) names it in the `source=` of every `XRF_*` attribute (`dp_dante1_xrd8:dante1:Gain_RBV`, `dp_dante1_xrd8:mca1.CALO`, …). The **XRF attribute file** panel of the MCA Viewer updates that prefix for you:
+
+1. Choose the XML file with **…** (the path is remembered).
+2. Connect the MCA as usual. **New prefix** is filled from the MCA prefix (`dp_xyz:mca1` → `dp_xyz`) and can be edited.
+3. **Check** shows which prefix the file uses now. **Update now** shows `old → new` and the number of attributes, asks for confirmation and rewrites the file.
+4. Tick **Update automatically when connecting** to do step 3 without asking every time the viewer connects to an MCA whose prefix differs from the file's.
+
+Only attributes whose name starts with `XRF_` and whose source starts with the current prefix are changed — motors, scalers, FX4 and other detectors' attributes, the comments and the line endings stay exactly as they were. A timestamped backup of the old file is kept in `~/.easy_bluesky/attr_backups/` (not next to the file on the share), and the file is replaced atomically. Re-load the attributes file in the detector IOC afterwards so it takes effect. Auto-update is off by default; keep it off when you connect the viewer to a test or simulated MCA.
+
 ### Fit range (channels)
 
 Under each peak box there is a **fit range** row with a lower and an upper channel box (`auto` = 0).
@@ -1896,6 +1907,7 @@ easy-bluesky/
 ## Changelog
 
 ### 2026-11-03 → 2026-12-03 (queue list, devices editor, pump safety, plan archive)
+- **Feat: MCA Viewer updates the XRF prefix in the NDAttributes XML** — new panel to rewrite the `XRF_*` PV prefix (only those attributes) when a new detector comes from the pool; manual or automatic on connect, local timestamped backup, atomic write (`xrf_attributes.py`).
 - **Feat: MCA Viewer Fe-55 calibration fit range** — optional lower/upper channel window for the Kα and Kβ Gaussian fits (`auto` = ±60 ch around the peak); the fitted windows are shaded on the plot and the ranges persist in the MCA viewer settings.
 - **Feat: Download all plans from the RE computer** — RE-side archive of every `script_upload` (`plan_sources/`) and **File → Download Plans from RE Computer…** (`uploaded/`, `files/`, `MANIFEST.txt`). Plans uploaded before the archive existed are reported as missing with their recorded uploader.
 - **Feat: Watchdog stops and restores the pumps** — optional **Stop pumps while paused** for Fluigent channels 0–3 and the PHD Ultra (rate→0 then run flag→0; restore saved setpoints, auto-resume delay = settle time). Uses background `function_execute`, which runs while a plan is paused. Fluigent channels 2 and 3 added to the ASWAXS devices file.

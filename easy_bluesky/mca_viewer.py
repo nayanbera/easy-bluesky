@@ -11,6 +11,7 @@ from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QDoubleSpinBox, QGroupBox,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QFileDialog, QMessageBox,
 )
 
 try:
@@ -313,10 +314,156 @@ class MCAViewerWindow(QMainWindow):
         lay.addWidget(btn_add)
 
         lay.addWidget(self._build_calibration_panel())
+        lay.addWidget(self._build_xrf_attr_panel())
         lay.addWidget(self._build_hdf_panel())
 
         lay.addStretch()
         return panel
+
+    # ── XRF attribute file (detector prefix) ──────────────────────────────────
+
+    def _build_xrf_attr_panel(self) -> QGroupBox:
+        g = QGroupBox("XRF attribute file")
+        gl = QVBoxLayout(g)
+        gl.setSpacing(5)
+        lbl = QLabel("Keeps the XRF_* PV prefix in the detector's NDAttributes XML "
+                     "equal to this MCA's IOC prefix.")
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet("color:#888; font-size:10px;")
+        gl.addWidget(lbl)
+
+        row = QHBoxLayout()
+        self._attr_path_edit = QLineEdit()
+        self._attr_path_edit.setPlaceholderText("…/Detector_Settings/XRF_Attributes.xml")
+        self._attr_path_edit.editingFinished.connect(self._save_settings)
+        btn_browse = QPushButton("…")
+        btn_browse.setFixedWidth(28)
+        btn_browse.setToolTip("Choose the XRF attributes XML file")
+        btn_browse.clicked.connect(self._on_browse_attr_file)
+        row.addWidget(self._attr_path_edit)
+        row.addWidget(btn_browse)
+        gl.addLayout(row)
+
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel("New prefix"))
+        self._attr_prefix_edit = QLineEdit()
+        self._attr_prefix_edit.setPlaceholderText("from the MCA prefix")
+        self._attr_prefix_edit.setToolTip(
+            "IOC prefix to write (the part before the first ':'). Filled from the MCA "
+            "prefix when you connect; edit it if the file should use something else.")
+        row2.addWidget(self._attr_prefix_edit)
+        gl.addLayout(row2)
+
+        self._attr_auto = QCheckBox("Update automatically when connecting")
+        self._attr_auto.setToolTip(
+            "On Connect, rewrite the file if its XRF prefix differs from this MCA's. "
+            "A backup of the old file is kept in ~/.easy_bluesky/attr_backups/.")
+        self._attr_auto.toggled.connect(self._save_settings)
+        gl.addWidget(self._attr_auto)
+
+        btn_row = QHBoxLayout()
+        btn_check = QPushButton("Check")
+        btn_check.setToolTip("Show the prefix the file uses now")
+        btn_check.clicked.connect(self._on_attr_check)
+        btn_upd = QPushButton("Update now")
+        btn_upd.setToolTip("Replace the XRF prefix in the file (asks first)")
+        btn_upd.clicked.connect(lambda: self._update_attr_file(ask=True))
+        btn_row.addWidget(btn_check)
+        btn_row.addWidget(btn_upd)
+        gl.addLayout(btn_row)
+
+        self._attr_status = QLabel("")
+        self._attr_status.setWordWrap(True)
+        self._attr_status.setStyleSheet("color:#888; font-size:10px;")
+        gl.addWidget(self._attr_status)
+        return g
+
+    def _on_browse_attr_file(self):
+        start = self._attr_path_edit.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self, "XRF attributes file", start, "XML files (*.xml);;All files (*)")
+        if path:
+            self._attr_path_edit.setText(path)
+            self._save_settings()
+            self._on_attr_check()
+
+    def _attr_target_prefix(self) -> str:
+        """New IOC prefix: the editable field, else derived from the MCA prefix."""
+        from .xrf_attributes import ioc_prefix_from_mca
+        return (self._attr_prefix_edit.text().strip().strip(":")
+                or ioc_prefix_from_mca(self._prefix))
+
+    def _attr_set_status(self, msg: str, color: str = "#888"):
+        self._attr_status.setText(msg)
+        self._attr_status.setStyleSheet(f"color:{color}; font-size:10px;")
+
+    def _on_attr_check(self):
+        from .xrf_attributes import current_prefix
+        path = self._attr_path_edit.text().strip()
+        if not path or not Path(path).is_file():
+            self._attr_set_status("⚠ Choose the attributes XML file first", "#e05050")
+            return
+        try:
+            cur = current_prefix(Path(path).read_bytes().decode("utf-8"))
+        except Exception as e:
+            self._attr_set_status(f"⚠ Cannot read file: {e}", "#e05050")
+            return
+        new = self._attr_target_prefix()
+        if cur is None:
+            self._attr_set_status("⚠ No XRF_* attributes with a PV prefix found", "#e05050")
+        elif new and cur != new:
+            self._attr_set_status(f"File uses '{cur}'; MCA is '{new}' → update needed",
+                                  "#e8c44a")
+        else:
+            self._attr_set_status(f"File already uses '{cur}' ✓", "#2ca02c")
+
+    def _update_attr_file(self, ask: bool) -> None:
+        """Rewrite the XRF prefix in the attributes file.  *ask*: confirm first."""
+        from .xrf_attributes import current_prefix, replace_prefix, update_file
+        path = self._attr_path_edit.text().strip()
+        new = self._attr_target_prefix()
+        if not path or not Path(path).is_file():
+            self._attr_set_status("⚠ Choose the attributes XML file first", "#e05050")
+            return
+        if not new:
+            self._attr_set_status("⚠ No prefix to write — connect to an MCA first", "#e05050")
+            return
+        try:
+            text = Path(path).read_bytes().decode("utf-8")
+            cur = current_prefix(text)
+            _t, n = replace_prefix(text, new, cur)
+        except Exception as e:
+            self._attr_set_status(f"⚠ Cannot read file: {e}", "#e05050")
+            return
+        if cur is None:
+            self._attr_set_status("⚠ No XRF_* attributes with a PV prefix found", "#e05050")
+            return
+        if n == 0:
+            self._attr_set_status(f"File already uses '{cur}' ✓", "#2ca02c")
+            return
+        if ask and QMessageBox.question(
+                self, "Update XRF attribute file",
+                f"Change the XRF detector prefix in\n{path}\n\n"
+                f"    {cur}  →  {new}\n\n{n} XRF_* attributes will change; other "
+                f"attributes are not touched.  A backup is saved first.",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            res = update_file(path, new, cur)
+        except Exception as e:
+            self._attr_set_status(f"⚠ Update failed: {e}", "#e05050")
+            return
+        self._attr_set_status(
+            f"✓ {res['changed']} attributes: {res['old']} → {res['new']}.  "
+            f"Re-load the attributes file in the detector IOC for it to take effect.",
+            "#2ca02c")
+        self._set_status(f"XRF attribute file updated: {res['old']} → {res['new']}", "#2ca02c")
+
+    def _auto_update_attr_file(self) -> None:
+        """Called after a connect: update the file when auto-update is on."""
+        if not getattr(self, "_attr_auto", None) or not self._attr_auto.isChecked():
+            return
+        self._update_attr_file(ask=False)
 
     def _build_hdf_panel(self) -> QGroupBox:
         gh = QGroupBox("HDF File")
@@ -517,6 +664,9 @@ class MCAViewerWindow(QMainWindow):
         self._prefix = prefix
         self._prefix_edit.setText(prefix)
         self._set_status(f"● Connecting to {prefix}…", "#888888")
+        from .xrf_attributes import ioc_prefix_from_mca
+        self._attr_prefix_edit.setText(ioc_prefix_from_mca(prefix))
+        QTimer.singleShot(0, self._auto_update_attr_file)
 
         def _mk(pvname, cb, **kw):
             pv = epics.PV(pvname, auto_monitor=True, callback=cb, **kw)
@@ -968,6 +1118,11 @@ class MCAViewerWindow(QMainWindow):
                 _w.blockSignals(True)
                 _w.setValue(float(_v))
                 _w.blockSignals(False)
+        if saved.get('xrf_attr_file'):
+            self._attr_path_edit.setText(saved['xrf_attr_file'])
+        self._attr_auto.blockSignals(True)
+        self._attr_auto.setChecked(bool(saved.get('xrf_attr_auto')))
+        self._attr_auto.blockSignals(False)
         hdf_prefix = saved.get('hdf_prefix', '')
         if hdf_prefix:
             self._hdf_prefix_edit.setText(hdf_prefix)
@@ -983,6 +1138,8 @@ class MCAViewerWindow(QMainWindow):
             'hdf_prefix': self._hdf_prefix,
             'fit_ranges': [int(w.value()) for w in (
                 self._ka_lo, self._ka_hi, self._kb_lo, self._kb_hi)],
+            'xrf_attr_file': self._attr_path_edit.text().strip(),
+            'xrf_attr_auto': self._attr_auto.isChecked(),
         })
         _save_settings(settings)
 
