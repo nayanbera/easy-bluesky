@@ -1175,11 +1175,25 @@ class ZMQWorker(QObject):
                                 f"({getattr(self, '_polls_ok', 0)} polls ok since last failure), disconnecting:\n"
                                 + "".join(_tb.format_exception(
                                     type(_poll_exc), _poll_exc,
-                                    _poll_exc.__traceback__)[-6:]))
+                                    _poll_exc.__traceback__)[-6:])
+                                + self._thread_dump())
                         self._polls_ok = 0
                         self.rm = None
                         self.disconnected.emit()
             time.sleep(self._poll_interval)
+
+    @staticmethod
+    def _thread_dump(depth: int = 4) -> str:
+        """What every thread is doing right now (innermost frames) — diagnostic
+        for ZMQ timeouts caused by another thread hogging the GIL."""
+        import traceback as _tb
+        names = {t.ident: t.name for t in threading.enumerate()}
+        out = ["  --- thread dump ---\n"]
+        for tid, frame in _sys._current_frames().items():
+            out.append(f"  [{names.get(tid, tid)}]\n")
+            for fs in _tb.extract_stack(frame)[-depth:]:
+                out.append(f"    {Path(fs.filename).name}:{fs.lineno} {fs.name}\n")
+        return "".join(out)
 
     def disconnect(self):
         """Drop the ZMQ connection immediately without stopping the poll loop."""
