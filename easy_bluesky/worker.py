@@ -686,6 +686,7 @@ class ZMQWorker(QObject):
         self._reload_plans_requested = False
         self._reload_follow_ups = 0       # extra reloads after a script upload (task runs async)
         self._reload_not_before = 0.0     # monotonic time before which a reload is deferred
+        self._pv_names_pending = False       # PV-name fetch skipped because a plan was running
         self._last_manager_state = "idle"   # updated every poll; read on main thread
         self._current_task: str  = ""       # name of in-flight function_execute task
         self._rm_lock = threading.Lock()    # serialises all self.rm.* ZMQ calls
@@ -715,6 +716,7 @@ class ZMQWorker(QObject):
         self._rm_lock = threading.Lock()
         try:
             ctrl_addr = zmq_control or ZMQ_CONTROL
+            self._ctrl_key = ctrl_addr
             # TCP pre-check: probe the control port before creating the ZMQ
             # API object.  ZMQ's lazy connect means the first status() call
             # blocks for timeout_recv (2 s) × several internal retries when
@@ -1072,6 +1074,9 @@ class ZMQWorker(QObject):
                         self._history_fetch_event.set()
 
                     self._last_manager_state = status.get("manager_state", "idle")
+                    if self._pv_names_pending and self._last_manager_state == "idle":
+                        self._pv_names_pending = False
+                        self.fetch_device_pvnames()
                     # Save before auto-clear so transition logic can check whether
                     # the completing task was ours (non-empty) or external (empty).
                     _prev_app_task = self._current_task
@@ -1548,6 +1553,28 @@ class ZMQWorker(QObject):
         import threading
         threading.Thread(target=_run, daemon=True).start()
 
+    def _pv_names_cache_path(self) -> Path:
+        import re as _re
+        key = _re.sub(r"[^A-Za-z0-9]+", "_", getattr(self, "_ctrl_key", "") or "default")
+        return Path.home() / ".easy_bluesky" / f"pvnames_{key.strip('_')}.json"
+
+    def _load_pv_names_cache(self) -> dict:
+        try:
+            d = json.loads(self._pv_names_cache_path().read_text())
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _on_pv_names_fresh(self, pv_map: dict):
+        if pv_map:
+            try:
+                path = self._pv_names_cache_path()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(pv_map))
+            except Exception:
+                pass
+        self.pv_names_ready.emit(pv_map)
+
     def fetch_device_pvnames(self):
         """Fetch PV names for all devices from the RE environment and emit pv_names_ready."""
         if self.rm is None:
@@ -1557,10 +1584,25 @@ class ZMQWorker(QObject):
         # Don't start a function_execute while a plan is running — it may block
         # on the ZMQ socket and hold _rm_lock for the entire plan duration.
         if self._last_manager_state in ("executing_plan", "executing_queue"):
+            # PV names do not change during a scan: show the ones saved from the last
+            # successful fetch now, and fetch fresh ones as soon as the manager is idle.
+            if self._pv_names_pending:
+                return                      # already waiting; do not re-emit
+            self._pv_names_pending = True
+            cached = self._load_pv_names_cache()
+            if cached:
+                self.pv_names_ready.emit(cached)
+            else:
+                # Wording matches the "manager busy" checks in main/devices tab, which
+                # treat it as transient (no re-upload, no error state).
+                self.pv_names_error.emit(
+                    "A plan is running — device PV names load when it finishes "
+                    "(RE Manager must be in idle state)")
             return
+        self._pv_names_pending = False
         self._current_task = "get_device_pvnames"
         self._pv_names_reader = _PVNamesReader(self.rm, self._rm_lock)
-        self._pv_names_reader.pv_names_ready.connect(self.pv_names_ready)
+        self._pv_names_reader.pv_names_ready.connect(self._on_pv_names_fresh)
         self._pv_names_reader.read_error.connect(self.pv_names_error)
         self._pv_names_reader.finished.connect(lambda: self._clear_task("get_device_pvnames"))
         self._pv_names_reader.start()

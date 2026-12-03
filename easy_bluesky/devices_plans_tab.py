@@ -975,6 +975,9 @@ class DevicesPlansTab(QWidget):
 
     def on_pv_names_error(self, msg: str):
         _m = msg.lower()
+        if "a plan is running" in _m:
+            self._status_lbl.setStyleSheet("font-size: 11px; color: #e8c44a;")
+            self._status_lbl.setText("● A plan is running — PV names load when it finishes")
         if "must be in idle" in _m or "executing_task" in _m or "executing task" in _m:
             # RE Manager busy (script_upload or other admin task in progress).
             # Retry a limited number of times so we don't keep RE Manager busy
