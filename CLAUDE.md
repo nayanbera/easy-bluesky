@@ -508,3 +508,16 @@ python -m easy_bluesky
 - **Reading.** `get_plan_origins()` in `re_startup_mongo.py` (called with `function_execute`, like `get_device_pvnames`; never while a plan is executing) returns `{plan: origin}`: a plan defined in a real file reports `file`, `file_mtime` (+ `saved_by`), a script_upload plan reports `host/user/source/time` (+ `previous` when a different host/source replaced it). Needs an RE Manager restart; older setups just show "origin not recorded".
 - **Client.** `worker.request_plan_origins()` → `plan_origins_ready` → `main._on_plan_origins` → `PlanCatalog.set_origins` → `DevicesPlansTab.refresh_plan_origins` (columns *Uploaded from* / *Updated*, row tooltip, detail panel). `PlanDialog` shows the origin under the source line. Requested on `plans_updated`, `pv_names_ready` and after every upload.
 - **Overwrite warning.** Before editor upload, save-and-upload, Blockly *Add Plan* and remote save the app calls `worker.fetch_plan_origins()` (blocking) and `plan_provenance.confirm_overwrite` lists existing plans that this computer did not upload itself (other computer, file-based, Bluesky library, unknown origin); replacing your own earlier upload is silent. The automatic re-upload of local plan folders on env open asks only for plans last uploaded from *another* computer and skips the declined files.
+
+## Design rule: keep features CLI- and agent-ready
+
+A CLI (`easy-bluesky …`) and an AI-agent interface (MCP server) are planned (not started). So every new
+feature should be easy to wrap later:
+- Put the logic in **Qt-free** functions/modules (no widgets, dialogs or signals); GUI classes only call them and
+  handle display (see `attribute_file.py`, `xrf_attributes.py`).
+- Inputs/outputs are JSON-serialisable (dicts, lists, paths); no Qt types in the interface.
+- Confirmations (overwrite, "are you sure") are parameters or return values (`dry_run`, `force`, "needs confirmation"),
+  not a `QMessageBox` inside the logic.
+- Writes to the beamline or files are explicit, backed up where possible, and logged (who/what/when).
+- Planned shape: headless core `easy_bluesky/core/` shared by GUI, CLI and MCP server; read-only by default,
+  writes behind an explicit flag, plan allow-list, `--dry-run`, audit log, human confirmation before queue start.
