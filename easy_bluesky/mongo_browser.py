@@ -160,6 +160,7 @@ class _RunListFetcher(QThread):
     """Fetch the most recent N runs from MongoDB, optionally filtered by experiment."""
     runs_ready = Signal(list)
     error      = Signal(str)
+    truncated  = Signal(bool)   # True when more runs exist than the limit
 
     def __init__(self, host, port, db_name, limit=300,
                  exp_dir_filter="", run_uids=None, parent=None):
@@ -193,13 +194,18 @@ class _RunListFetcher(QThread):
                 suffix = "/".join(parts[-2:]) if len(parts) >= 2 else parts[-1]
                 query["exp_dir"] = {"$regex": _re.escape(suffix) + r"/?$"}
 
-            starts = list(
-                db["run_start"].find(query, {
-                    "uid": 1, "scan_id": 1, "scan_num": 1, "plan_name": 1,
-                    "time": 1, "motors": 1, "detectors": 1, "hints": 1,
-                    "exp_dir": 1, "sample_name": 1, "peak_stats": 1,
-                }).sort("time", -1).limit(self._limit)
-            )
+            cursor = db["run_start"].find(query, {
+                "uid": 1, "scan_id": 1, "scan_num": 1, "plan_name": 1,
+                "time": 1, "motors": 1, "detectors": 1, "hints": 1,
+                "exp_dir": 1, "sample_name": 1, "peak_stats": 1,
+            }).sort("time", -1)
+            if self._limit:                      # 0 / None = no limit ("All")
+                cursor = cursor.limit(self._limit + 1)   # +1 detects truncation
+            starts = list(cursor)
+            more = bool(self._limit) and len(starts) > self._limit
+            if more:
+                starts = starts[:self._limit]
+            self.truncated.emit(more)
             uids  = [s["uid"] for s in starts]
             stops = {
                 s["run_start"]: s
@@ -934,6 +940,19 @@ class MongoDataBrowserTab(QWidget):
         self._show_all_cb.toggled.connect(self._fetch_runs)
         top.addWidget(self._show_all_cb)
 
+        top.addWidget(QLabel("Max:"))
+        self._max_combo = QComboBox()
+        for label, val in (("100", 100), ("300", 300), ("1000", 1000),
+                           ("3000", 3000), ("All", 0)):
+            self._max_combo.addItem(label, val)
+        self._max_combo.setCurrentIndex(2)       # 1000
+        self._max_combo.setToolTip(
+            "Maximum number of runs to load (newest first). "
+            "'All' loads every run — can be slow on a large database."
+        )
+        self._max_combo.currentIndexChanged.connect(lambda _i: self._fetch_runs())
+        top.addWidget(self._max_combo)
+
         btn_refresh = QPushButton("↻  Refresh")
         btn_refresh.setFixedHeight(28)
         btn_refresh.clicked.connect(self._fetch_runs)
@@ -1414,9 +1433,12 @@ class MongoDataBrowserTab(QWidget):
             run_uids = self._read_exp_run_uids()   # also populates _uid_scan_num
         self._set_status("Fetching runs…", busy=True)
         self._run_fetcher = _RunListFetcher(
-            host, int(port), db, limit=300,
+            host, int(port), db, limit=self._max_combo.currentData(),
             exp_dir_filter=exp_filter, run_uids=run_uids, parent=self,
         )
+        self._run_truncated = False
+        self._run_fetcher.truncated.connect(
+            lambda t: setattr(self, "_run_truncated", t))
         self._run_fetcher.runs_ready.connect(self._on_runs_ready)
         self._run_fetcher.error.connect(self._on_fetch_error)
         self._run_fetcher.start()
@@ -1479,7 +1501,9 @@ class MongoDataBrowserTab(QWidget):
         n      = len(runs)
         suffix = (" (experiment)" if (self._active_exp_dir and
                                        not self._show_all_cb.isChecked()) else "")
-        self._set_status(f"{n} run{'s' if n != 1 else ''} loaded{suffix}.")
+        more = (" Older runs exist — raise Max or choose All."
+                if getattr(self, "_run_truncated", False) else "")
+        self._set_status(f"{n} run{'s' if n != 1 else ''} loaded{suffix}.{more}")
 
     def _on_fetch_error(self, msg: str):
         self._load_prog_bar.setVisible(False)
