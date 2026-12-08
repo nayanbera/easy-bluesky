@@ -34,6 +34,7 @@ class HDF5BrowserTab(MongoDataBrowserTab):
     def _customise_ui(self):
         self._profile_combo.setVisible(False)
         self._show_all_cb.setVisible(False)
+        self._max_combo.setVisible(False)
         self._exp_label.setText("")
         self._db_label.setText("  No file open — click “Open HDF5…”")
         top = self.layout().itemAt(0).layout()          # top bar (profile / db / refresh)
