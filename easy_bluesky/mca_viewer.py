@@ -1396,11 +1396,31 @@ class MCAViewerWindow(QMainWindow):
             return
         self._calo_ioc, self._cals_ioc = float(calo), float(cals)
         self._on_cal_update(self._calo_ioc, self._cals_ioc)
+        self._fill_peak_boxes_from_ioc()
         if abs(self._cals_ioc) > 1e-9:
             self._set_status(f"Calibration read from IOC: {self._cals_ioc:.4f} eV/ch, "
                              f"offset {self._calo_ioc:.2f} eV", "#50c878")
         else:
             self._set_status("IOC is uncalibrated (CALS = 0)", "#e8c44a")
+
+    def _fill_peak_boxes_from_ioc(self):
+        """Show where the IOC calibration puts Mn Kα/Kβ (channel = (E - CALO)/CALS)."""
+        cals, calo = self._cals_ioc, self._calo_ioc
+        if abs(cals) < 1e-9:
+            return
+        ka = (_FE55_KA_EV - calo) / cals
+        kb = (_FE55_KB_EV - calo) / cals
+        if not (0 < ka <= 65535 and 0 < kb <= 65535) or abs(kb - ka) < 1:
+            return
+        # Set the boxes without re-deriving the calibration from rounded channels
+        for spin, ch in ((self._spin_ka, ka), (self._spin_kb, kb)):
+            spin.blockSignals(True)
+            spin.setValue(ch)
+            spin.blockSignals(False)
+        self._pending_cal_gain, self._pending_cal_offset = cals, calo
+        self._cal_result_lbl.setText(f"Gain:   {cals:.4f} eV/ch\nOffset: {calo:.2f} eV")
+        self._btn_apply_cal.setEnabled(True)
+        self._btn_write_ioc.setEnabled(False)   # already in the IOC
 
     def _on_write_cal_to_ioc(self):
         self._ca_put('.CALO', self._pending_cal_offset)
