@@ -792,6 +792,8 @@ class MCAViewerWindow(QMainWindow):
         self._cals = cals
         has_cal = abs(cals) > 1e-9
         self._update_ioc_cal_label()
+        if self._spin_ka.value() == 0 and self._spin_kb.value() == 0:
+            self._fill_peak_boxes_from_ioc()   # don't overwrite a fit in progress
         self._chk_kev.setEnabled(has_cal)
         if not has_cal:
             self._chk_kev.setChecked(False)
