@@ -344,6 +344,11 @@ The queue bar uses ZMQ document counts, not poll-loop state:
 - `update_compact_queue()` no longer resets queue counters.
 - **Loop mode overrides**: `_update_progress_bars` checks `_server_loop_active` first. Infinite loop (`n_cycles==0`) → bar hidden. Finite loop → bar shows `"Loop: cycle X / N  (Y / Z plans)"` instead of event counts.
 
+- **Plans that call `open_run(md=md)` by hand must set `md.setdefault("num_points", <expected events>)`** before it (one event per
+  `trigger_and_read`). Without it the plan bar has no total (falls back to the average duration, "running longer than typical").
+  Events are still counted and the stall watchdog works (a start doc alone marks the plan as running; `_pending_start_seen`).
+  The watchdog waits max(30 s, 5×mean gap, 2×longest gap, 60 s once data flows) before warning.
+
 ## worker.py — background history fetch
 
 - `_history_fetch_loop()`: daemon thread that waits on `threading.Event` (`_history_fetch_event`), calls `self.rm.history_get()`, emits `history_updated`.
