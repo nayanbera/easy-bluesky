@@ -1197,6 +1197,7 @@ def energy_xrf_scan(
     start = center - energy_range / 2
     stop  = center + energy_range / 2
     energy_values = np.arange(start, stop + step, step)
+    md.setdefault("num_points", len(energy_values))   # lets the app show a real progress bar
 
     yield from open_run(md=md)
     initial_energy = energy_motor.user_readback.get()
@@ -1281,6 +1282,7 @@ def aswaxs_energy_scan(
     def _body():
         yield from _save_and_set_det_mode(detector_list, hdf_autosave, saved)
 
+        md.setdefault("num_points", len(energy_list) * len(coord_list) * num_frame)
         yield from open_run(md=md)
         initial_energy = energy_motor.user_readback.get()
         initial_coords = [m.user_readback.get() for m in coord_motor_list]

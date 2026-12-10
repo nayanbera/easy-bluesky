@@ -1381,6 +1381,7 @@ class ExperimentsTab(QWidget):
         # _completed_points for the next (non-scan) plan.
         self._event_gen: int     = 0   # incremented each uid change
         self._scan_gen: int      = -1  # generation when last start doc arrived
+        self._pending_start_seen: bool = False  # a start doc arrived (num_points may be 0 = unknown)
         self._plan_first_event_time     = 0.0  # wall time of first event (for init/final move estimate)
         self._plan_last_event_wall_time = 0.0  # wall time of last event (for total_s recording)
         self._plan_event_intervals: deque = deque(maxlen=8)  # inter-event seconds
@@ -2983,11 +2984,12 @@ class ExperimentsTab(QWidget):
             # transient empty-uid gap the RE Manager emits between consecutive plans.
             if uid:
                 self._running_item_total_points = self._pending_total_points
-                if self._pending_total_points > 0:
+                if self._pending_start_seen:
                     self._scan_gen = self._event_gen
                 else:
                     self._scan_gen = -1
                 self._pending_total_points      = 0
+                self._pending_start_seen        = False
                 self._queue_in_progress         = True
             else:
                 self._running_item_total_points = 0
@@ -2998,12 +3000,13 @@ class ExperimentsTab(QWidget):
             self._plan_last_event_wall_time = 0.0
             self._plan_event_intervals.clear()
             self._plan_last_event_time = 0.0
-        elif self._pending_total_points > 0 and self._scan_gen < 0:
+        elif self._pending_start_seen and self._scan_gen < 0:
             # Start doc arrived after this uid was set (ZMQ is faster than the poll).
             # Apply now that we know the uid is stable.
             self._running_item_total_points = self._pending_total_points
             self._scan_gen = self._event_gen
             self._pending_total_points = 0
+            self._pending_start_seen = False
 
 
         self._current_running_item = item or {}
@@ -3195,6 +3198,9 @@ class ExperimentsTab(QWidget):
         self._stall_next_s = 30.0
         self._stall_timer.start()
         self._pending_total_points = num_points
+        # Plans that open their run by hand (open_run(md=md)) report no num_points; the
+        # events still belong to this plan, so remember that a start doc was seen.
+        self._pending_start_seen = True
         # A ZMQ start doc means a plan is running — the queue session is active.
         # Set _queue_in_progress unconditionally so we don't miss the first plan
         # when the start doc arrives before the poll loop detects executing_plan.
@@ -3349,9 +3355,14 @@ class ExperimentsTab(QWidget):
             self._plan_bar.setValue(int(frac * 1000))
             remaining = max(0.0, db_est - elapsed)
             event_str = f"  {done} events" if done > 0 else ""
-            self._plan_bar.setFormat(
-                f"Plan:{event_str}  ~{self._format_duration(remaining)} left"
-                f"  [{db_conf}]  ({self._format_duration(elapsed)} elapsed)")
+            if elapsed >= db_est:
+                self._plan_bar.setFormat(
+                    f"Plan:{event_str}  running longer than the typical "
+                    f"{self._format_duration(db_est)}  ({self._format_duration(elapsed)} elapsed)")
+            else:
+                self._plan_bar.setFormat(
+                    f"Plan:{event_str}  ~{self._format_duration(remaining)} left"
+                    f"  [{db_conf}]  ({self._format_duration(elapsed)} elapsed)")
             self._plan_bar.setVisible(True)
         elif running:
             # No information at all — show event count, no fill.
