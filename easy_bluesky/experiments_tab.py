@@ -3261,7 +3261,12 @@ class ExperimentsTab(QWidget):
         # Normal gaps between points scale with the exposure/settle time of the plan.
         iv = self._plan_event_intervals
         typical = (sum(iv) / len(iv)) if iv else 0.0
-        if waited < max(self._stall_next_s, 5 * typical):
+        longest = max(iv) if iv else 0.0
+        # Plans with an energy / sample change every N points (e.g. aswaxs_energy_scan) have
+        # one long gap per block: allow twice the longest gap seen so far, and at least 60 s
+        # once data is flowing (the first block's energy change has not been seen yet).
+        floor = 60.0 if self._completed_points > 0 else 0.0
+        if waited < max(self._stall_next_s, 5 * typical, 2 * longest, floor):
             return
         self._stall_next_s = max(self._stall_next_s * 2, waited * 1.5)
         item   = self._current_running_item or {}
