@@ -79,6 +79,29 @@ try:
 except Exception as _e_wfc:
     print(f"[re_startup_mongo] WARNING: could not extend ophyd timeout: {_e_wfc}")
 
+# ophyd's PseudoPositioner.move_single (moving ONE pseudo axis, e.g. a slit's x_center)
+# takes the other pseudo axes from their last *commanded* target in this RE process, not
+# from where the motors are now.  After the gap was changed by hand / another plan /
+# another session, a centre scan therefore drives the gap back to the old target.
+# Re-read the other axes from the real motors before every single-axis move.
+# Disable with EASY_BLUESKY_PSEUDO_SYNC=0.
+if os.environ.get("EASY_BLUESKY_PSEUDO_SYNC", "1") != "0":
+    try:
+        from ophyd.pseudopos import PseudoPositioner as _PseudoPositioner
+        _orig_move_single = _PseudoPositioner.move_single
+
+        def _move_single_from_readback(self, pseudo, position, **kwargs):
+            for _other in self._pseudo:
+                if _other is not pseudo:
+                    _other.sync()          # target := current readback
+            return _orig_move_single(self, pseudo, position, **kwargs)
+
+        _PseudoPositioner.move_single = _move_single_from_readback
+        print("[re_startup_mongo] PseudoPositioner single-axis moves use the other axes' "
+              "current readback (not the last commanded target)")
+    except Exception as _e_ps:
+        print(f"[re_startup_mongo] WARNING: could not patch PseudoPositioner: {_e_ps}")
+
 # ── Hardware devices (from the profile's devices file) ─────────────────────────
 _devices_file = os.getenv("EASY_BLUESKY_DEVICES_FILE", "devices.py")
 
