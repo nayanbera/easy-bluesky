@@ -581,6 +581,16 @@ class MCAViewerWindow(QMainWindow):
         self._fit_report_lbl.setWordWrap(True)
         gcl.addWidget(self._fit_report_lbl)
 
+        self._ioc_cal_lbl = QLabel("IOC:    not read")
+        self._ioc_cal_lbl.setStyleSheet("color:#aaa; font-size:11px;")
+        gcl.addWidget(self._ioc_cal_lbl)
+        self._btn_read_ioc = QPushButton("← IOC")
+        self._btn_read_ioc.setToolTip(
+            "Read the calibration already stored in the IOC (CALO/CALS) and "
+            "use it for the keV axis and ROI table")
+        self._btn_read_ioc.clicked.connect(self._on_read_cal_from_ioc)
+        gcl.addWidget(self._btn_read_ioc)
+
         row = QHBoxLayout()
         self._btn_apply_cal = QPushButton("Apply")
         self._btn_apply_cal.setEnabled(False)
@@ -781,6 +791,7 @@ class MCAViewerWindow(QMainWindow):
         self._calo = calo
         self._cals = cals
         has_cal = abs(cals) > 1e-9
+        self._update_ioc_cal_label()
         self._chk_kev.setEnabled(has_cal)
         if not has_cal:
             self._chk_kev.setChecked(False)
@@ -1358,6 +1369,38 @@ class MCAViewerWindow(QMainWindow):
         if self._last_counts is not None:
             self._on_new_spectrum(self._last_counts)
         self._refresh_rois()
+
+    def _update_ioc_cal_label(self):
+        if abs(self._cals_ioc) > 1e-9:
+            self._ioc_cal_lbl.setText(
+                f"IOC:    {self._cals_ioc:.4f} eV/ch\n"
+                f"Offset: {self._calo_ioc:.2f} eV")
+        else:
+            self._ioc_cal_lbl.setText("IOC:    uncalibrated (CALS = 0)")
+
+    def _on_read_cal_from_ioc(self):
+        """Read CALO/CALS from the IOC now and use them (no fit needed)."""
+        if not self._prefix:
+            self._set_status("⚠ Not connected to an MCA", "#e05050")
+            return
+        try:
+            import epics
+            sep = self._sep
+            calo = epics.caget(f"{self._prefix}{sep}CALO", timeout=2.0)
+            cals = epics.caget(f"{self._prefix}{sep}CALS", timeout=2.0)
+        except Exception as exc:
+            self._set_status(f"⚠ Could not read calibration: {exc}", "#e05050")
+            return
+        if calo is None or cals is None:
+            self._set_status("⚠ CALO/CALS not reachable", "#e05050")
+            return
+        self._calo_ioc, self._cals_ioc = float(calo), float(cals)
+        self._on_cal_update(self._calo_ioc, self._cals_ioc)
+        if abs(self._cals_ioc) > 1e-9:
+            self._set_status(f"Calibration read from IOC: {self._cals_ioc:.4f} eV/ch, "
+                             f"offset {self._calo_ioc:.2f} eV", "#50c878")
+        else:
+            self._set_status("IOC is uncalibrated (CALS = 0)", "#e8c44a")
 
     def _on_write_cal_to_ioc(self):
         self._ca_put('.CALO', self._pending_cal_offset)
