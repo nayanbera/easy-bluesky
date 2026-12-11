@@ -3344,7 +3344,20 @@ class ExperimentsTab(QWidget):
             self._plan_bar.setValue(done)
             elapsed_str = f"  {self._format_duration(elapsed)} elapsed" if elapsed > 5 else ""
             if avg_interval is not None and done < total:
-                secs = (total - done) * avg_interval + t_init
+                # Seconds per event over the WHOLE run so far (first -> latest event), so the
+                # pauses between blocks of points (energy / position changes) are averaged in.
+                # The mean of the last few gaps (avg_interval) swings with whether a pause
+                # happens to be in that window; it is only the fallback for the first points.
+                rate = avg_interval
+                if (done >= 2 and self._plan_first_event_time > 0.0
+                        and self._plan_last_event_wall_time > self._plan_first_event_time):
+                    rate = ((self._plan_last_event_wall_time - self._plan_first_event_time)
+                            / (done - 1))
+                secs = (total - done) * rate + t_init
+                # Earlier runs of this plan know about pauses that have not happened yet:
+                # never promise less than they took.
+                if db_est and db_est > 0:
+                    secs = max(secs, db_est - elapsed)
                 conf_tag = f" [{db_conf}]" if db_conf and "live" in db_conf else ""
                 self._plan_bar.setFormat(
                     f"Plan: %v / %m events  (~{self._format_duration(secs)} left"
