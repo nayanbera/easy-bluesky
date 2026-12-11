@@ -1772,6 +1772,14 @@ class DevicesPlansTab(QWidget):
                 default    = p.get("default", "<required>")
                 ptype = annotation.get("type", "") if isinstance(annotation, dict) else str(annotation)
                 lines.append(f"  {pname}: {ptype}  (default: {default})")
+                # Docstring text for this parameter (the RE Manager parses numpy-style
+                # "Parameters" sections), wrapped and indented under the parameter.
+                doc = " ".join(str(p.get("description") or "").split())
+                if doc:
+                    import textwrap
+                    lines.extend(textwrap.wrap(doc, width=78, initial_indent="      ",
+                                               subsequent_indent="      "))
+                    lines.append("")
         else:
             lines.append("No parameters.")
         self.plan_detail.setPlainText("\n".join(lines))
