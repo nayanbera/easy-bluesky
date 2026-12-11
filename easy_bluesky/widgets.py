@@ -820,14 +820,29 @@ class ParamForm(QWidget):
                 continue
 
             label = QLabel(f"{'[opt] ' if optional else ''}{name}")
-            label.setToolTip(desc)
+            tip = self._param_tooltip(name, typ, default, desc, optional)
+            label.setToolTip(tip)
             if optional:
                 label.setStyleSheet("color: #888;")
 
             widget = self._make_widget(name, typ, default, p)
             if widget:
+                widget.setToolTip(tip)     # children without a tooltip of their own inherit it
                 self.widgets[name] = widget
                 layout.addRow(label, widget)
+
+    @staticmethod
+    def _param_tooltip(name, typ, default, desc, optional) -> str:
+        """Rich-text tooltip (wraps long text): name, type, default and the docstring text."""
+        from html import escape
+        head = f"<b>{escape(name)}</b>"
+        if typ:
+            head += f" &nbsp;<i>{escape(str(typ))}</i>"
+        head += (f"<br><span style='color:#888'>default: {escape(str(default))}</span>"
+                 if optional else "<br><span style='color:#888'>required</span>")
+        doc = " ".join(str(desc or "").split())
+        body = f"<br><br>{escape(doc)}" if doc else ""
+        return f"<div style='white-space:normal'>{head}{body}</div>"
 
     # ── Widget factory helpers ─────────────────────────────────────────────────
 
