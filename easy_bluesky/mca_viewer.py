@@ -11,7 +11,7 @@ from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QDoubleSpinBox, QGroupBox,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
-    QFileDialog, QMessageBox,
+    QFileDialog, QFrame, QMessageBox, QScrollArea,
 )
 
 try:
@@ -200,7 +200,16 @@ class MCAViewerWindow(QMainWindow):
         root.setContentsMargins(4, 4, 4, 4)
         root.setSpacing(6)
 
-        root.addWidget(self._build_ctrl())
+        # The control panel is taller than most screens: scroll it, so the window can be
+        # resized vertically (its minimum height used to be ~1250 px).
+        ctrl = self._build_ctrl()
+        ctrl_scroll = QScrollArea()
+        ctrl_scroll.setWidget(ctrl)
+        ctrl_scroll.setWidgetResizable(True)
+        ctrl_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ctrl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        ctrl_scroll.setFixedWidth(ctrl.width() + 18)   # panel (230) + vertical scrollbar
+        root.addWidget(ctrl_scroll)
 
         right_split = QSplitter(Qt.Orientation.Vertical)
 
