@@ -1529,6 +1529,7 @@ def capillary_transmission_scan_plan(
         "normalization":  f"{ch8_key} / {ch2_key}",
         "center_sorting": "large_to_small" if x_range[0] > x_range[1] else "small_to_large",
     })
+    scan_md.setdefault("num_points", int(num_points))   # lets the app show a real progress bar
 
     x_data, ch2_data, ch8_data = [], [], []
 
