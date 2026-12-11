@@ -233,6 +233,13 @@ class MCAViewerWindow(QMainWindow):
 
         self._status_lbl = QLabel("○ Not connected")
         self.statusBar().addWidget(self._status_lbl, 1)
+        # Real / live / dead time, always visible (the status line is rewritten by every spectrum)
+        self._time_lbl = QLabel("RT —   LT —   Dead —")
+        self._time_lbl.setToolTip(
+            "ERTM = elapsed real time, ELTM = elapsed live time.\n"
+            "Dead time = (RT − LT) / RT.  Above ~30 % the count rate is too high for the detector.")
+        self._time_lbl.setStyleSheet("color:#aaa; padding:0 8px;")
+        self.statusBar().addPermanentWidget(self._time_lbl)
         self._cursor_lbl = QLabel("")
         self._cursor_lbl.setStyleSheet("font-family: Menlo, Consolas, Monaco, 'Courier New'; font-size: 11px;")
         self._cursor_lbl.setMinimumWidth(
@@ -776,16 +783,16 @@ class MCAViewerWindow(QMainWindow):
         self._refresh_rois()
 
     def _on_status_update(self, ertm: float, eltm: float, acqg: bool):
-        indicator = "⏺ Acquiring" if acqg else "◼ Idle"
-        color = "#e8c44a" if acqg else "#888888"
-        extra = self._status_lbl.text()
-        # Only update the timing part; leave spectrum info if present
-        if "●" in extra:
-            base = extra.split("  |")[0]
-            self._set_status(
-                f"{base}  |  {indicator}  |  RT {ertm:.2f} s  LT {eltm:.2f} s",
-                "#2ca02c" if not acqg else color,
-            )
+        state = "⏺ Acquiring" if acqg else "◼ Idle"
+        if ertm > 0:
+            dead = max(0.0, (ertm - eltm) / ertm * 100.0)
+            dead_txt = f"{dead:.1f} %"
+            color = "#e05050" if dead > 30 else "#e8c44a" if dead > 10 else "#6ddc6d"
+        else:
+            dead_txt, color = "—", "#aaa"
+        self._time_lbl.setText(
+            f"{state}   RT {ertm:.2f} s   LT {eltm:.2f} s   Dead {dead_txt}")
+        self._time_lbl.setStyleSheet(f"color:{color}; padding:0 8px;")
 
     def _on_cal_update(self, calo: float, cals: float):
         self._calo = calo
