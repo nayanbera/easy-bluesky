@@ -23,6 +23,21 @@ came from.  Records are kept in memory and appended to ``plan_uploads.jsonl`` (d
 ``~/.easy_bluesky/plan_uploads.jsonl``, override with ``EASY_BLUESKY_PLAN_LOG``);
 ``get_plan_origins`` in re_startup_mongo.py hands them to every client.
 
+Expected events (progress bar total)
+------------------------------------
+The Experiments tab shows "N / total events" and a time estimate when the run's start
+document carries ``num_events`` (else bluesky's ``num_points``, which counts scan *points*).
+Every plan states its total the same way:
+
+    @expects_events(lambda a: a.num * a.num_frame)      # formula over the plan arguments
+    def my_scan(detectors, *args, num, num_frame=1, md=None): ...
+
+    md = declare_events(md, len(energy_values))          # total only known inside the body
+    yield from open_run(md=md)
+
+``eb_plan(events=...)`` does both the scan number and the total.  re_startup_mongo.py warns in
+the console when a run starts without a total and when the declared and actual counts differ.
+
 Use ``@eb_plan`` on plans that need the final number before ``open_run`` (e.g. to
 build a file name).  Plans that only pass ``md`` on to a scan need nothing: the
 RE preprocessor in re_startup_mongo.py corrects the number at ``open_run``.
@@ -33,6 +48,7 @@ import inspect
 import json
 import os
 import time
+from types import SimpleNamespace
 
 
 def exp_dir_from_md(md: dict) -> str:
@@ -145,27 +161,86 @@ def fresh_scan_num(md: dict, exp_dir: str = None):
         return queued
 
 
-def eb_plan(fn):
-    """Decorator for plans: resolve ``md["scan_num"]`` before the plan body runs.
+def declare_events(md, n):
+    """Return a copy of ``md`` with ``md["num_events"] = n`` (events the run will produce).
 
-    Keeps the plan's signature (queueserver reads parameters from it) and stays a
-    generator function.
+    For plans that only know their total inside the body.  Ignored when ``n`` is not a
+    positive number, so a failed calculation never stops a scan.
     """
+    md = dict(md or {})
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return md
+    if n >= 1:
+        md["num_events"] = n
+    return md
+
+
+def _set_events_from_formula(bound, events) -> None:
+    """Evaluate ``events(args)`` on the bound plan arguments and store it in md (in place)."""
+    if events is None:
+        return
+    try:
+        if "md" not in bound.arguments and "md" not in bound.signature.parameters:
+            return                                   # plan has no md parameter
+        args = SimpleNamespace(**bound.arguments)    # a.num, a.num_frame, a.args, ...
+        md = declare_events(bound.arguments.get("md"), events(args))
+        bound.arguments["md"] = md
+    except Exception as exc:                         # a bad formula must never stop a scan
+        print(f"[easy_bluesky_common] could not work out the expected events: {exc}")
+
+
+def _wrap_plan(fn, events=None, scan_num=False):
     sig = inspect.signature(fn)
 
-    @functools.wraps(fn)
+    @functools.wraps(fn)                             # keeps the signature the queueserver reads
     def wrapper(*args, **kwargs):
         try:
             bound = sig.bind_partial(*args, **kwargs)
-            md = dict(bound.arguments.get("md") or {})
-            md["scan_num"] = fresh_scan_num(md)
-            bound.arguments["md"] = md
+            bound.apply_defaults()
+            if scan_num:
+                md = dict(bound.arguments.get("md") or {})
+                md["scan_num"] = fresh_scan_num(md)
+                bound.arguments["md"] = md
+            _set_events_from_formula(bound, events)
             args, kwargs = bound.args, bound.kwargs
         except Exception:
             pass
         return (yield from fn(*args, **kwargs))
 
     return wrapper
+
+
+def eb_plan(fn=None, *, events=None):
+    """Decorator for plans: resolve ``md["scan_num"]`` before the plan body runs and,
+    optionally, state the expected number of events (progress bar total).
+
+        @eb_plan                                            # scan number only
+        @eb_plan(events=lambda a: len(a.energies) * a.num_frame)
+
+    Keeps the plan's signature (queueserver reads parameters from it) and stays a
+    generator function.
+    """
+    def deco(f):
+        return _wrap_plan(f, events=events, scan_num=True)
+    return deco(fn) if fn is not None else deco
+
+
+def expects_events(events):
+    """Decorator: state a plan's expected number of events from its arguments.
+
+        @expects_events(lambda a: a.num * a.num_frame)
+
+    ``events`` receives a namespace of the plan's arguments (defaults applied; ``*args`` is
+    ``a.args``) and returns the number of events the run will produce (one per
+    ``trigger_and_read``).  Sets ``md["num_events"]`` before the body runs.  Does not touch
+    the scan number, so it is safe to add to plans that resolve it themselves.
+    Put it closest to the ``def`` (below ``@parameter_annotation_decorator``).
+    """
+    def deco(f):
+        return _wrap_plan(f, events=events, scan_num=False)
+    return deco
 
 
 # ── Plan upload provenance ───────────────────────────────────────────────────

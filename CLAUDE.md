@@ -347,6 +347,11 @@ The queue bar uses ZMQ document counts, not poll-loop state:
 - **Total for the plan bar = start doc `num_events`, else `num_points`** (`live_viewer._on_doc`). Bluesky's `num_points` counts scan *points*;
   plans that take several frames per point (`rel_scan_w_time_n_delay`, `list_scan_w_time_n_delay`, the ASWAXS energy core) set
   `md["num_events"] = points × frames`, otherwise the bar overflows and the estimate is too short.
+- **Uniform way to state it** (`scripts/easy_bluesky_common.py`): `@expects_events(lambda a: a.num * a.num_frame)` (formula over the
+  plan arguments, defaults applied, `*args` = `a.args`; keeps the signature; put it closest to the `def`), `eb_plan(events=...)` (same plus
+  scan number) and `declare_events(md, n)` for a total only known inside the body. A bad formula prints a message and never stops the scan.
+  `re_startup_mongo._ScanLogCallback` warns in the RE console when a run starts without a total and when declared != actual events;
+  the bar extends instead of overflowing when more events arrive. Template: `scripts/custom_plans_template.py`.
 - **Plans that call `open_run(md=md)` by hand must set `md.setdefault("num_points", <expected events>)`** before it (one event per
   `trigger_and_read`). Without it the plan bar has no total (falls back to the average duration, "running longer than typical").
   Events are still counted and the stall watchdog works (a start doc alone marks the plan as running; `_pending_start_seen`).

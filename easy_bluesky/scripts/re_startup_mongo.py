@@ -1157,6 +1157,13 @@ class _ScanLogCallback(_CallableCB):
         self._plan_kwargs = dict(start_doc.get("plan_kwargs", {}) or {})
         self._num_events = 0
         self._skip = set()     # non-primary streams (baseline) are not scan points
+        # Total the plan promised the progress bar (num_events, else bluesky's num_points)
+        self._declared = start_doc.get("num_events") or start_doc.get("num_points")
+        if not self._declared:
+            print(f"[progress] {self._plan_name or 'plan'} (scan {self._scan_num}) reports no "
+                  f"expected number of events: the progress bar cannot show a total or the "
+                  f"time left.  Use @expects_events(...) or declare_events(md, n) in the plan "
+                  f"(easy_bluesky_common.py).")
 
     def descriptor(self, doc):
         if doc.get("name", "primary") != "primary":
@@ -1174,6 +1181,11 @@ class _ScanLogCallback(_CallableCB):
         stop_time   = doc.get("time", 0.0)
         exit_status = doc.get("exit_status", "unknown")
         dur = round(stop_time - self._start_time, 2) if (stop_time and self._start_time) else None
+        if exit_status == "success" and self._declared and int(self._declared) != self._num_events:
+            print(f"[progress] {self._plan_name or 'plan'} (scan {self._scan_num}): declared "
+                  f"{int(self._declared)} events but {self._num_events} arrived - the progress "
+                  f"bar total/estimate was off.  Check the plan's num_events formula "
+                  f"(num_points counts scan points, not frames).")
 
         entry = {
             "uid":         self._uid,

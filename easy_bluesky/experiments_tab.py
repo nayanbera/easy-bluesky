@@ -3338,7 +3338,16 @@ class ExperimentsTab(QWidget):
             db_conf = "mean (log)" if _legacy else None
 
         # ── Plan progress bar ──────────────────────────────────────────────────
-        if running and total > 0:
+        if running and total > 0 and done > total:
+            # More events than the plan declared (e.g. num_points counted points, not frames):
+            # never overflow the bar; say so instead of showing a made-up total.
+            self._plan_bar.setRange(0, done)
+            self._plan_bar.setValue(done)
+            elapsed_str = f"  {self._format_duration(elapsed)} elapsed" if elapsed > 5 else ""
+            self._plan_bar.setFormat(
+                f"Plan: {done} events  (plan declared {total}; total unknown){elapsed_str}")
+            self._plan_bar.setVisible(True)
+        elif running and total > 0:
             # Exact event count from start doc — most accurate mode.
             self._plan_bar.setRange(0, total)
             self._plan_bar.setValue(done)
