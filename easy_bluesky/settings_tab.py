@@ -11,7 +11,7 @@ import time
 from qtpy.QtCore import Qt, QThread, Signal
 from qtpy.QtGui import QColor
 from qtpy.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
     QInputDialog, QListWidget, QListWidgetItem, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -165,10 +165,11 @@ class GroupsDialog(QDialog):
 class PVListEditor(QDialog):
     """Choose the PVs to save: pick from the Devices list or type a name; set group / restore flag."""
 
-    def __init__(self, entries, energy_pv, candidates, backend, groups=None, parent=None):
+    def __init__(self, entries, energy_pv, candidates, backend, groups=None, parent=None, profile=""):
         super().__init__(parent)
         self.setWindowTitle("Beamline settings - PV list")
         self.resize(1150, 640)
+        self._profile_name = profile
         self._groups = bs.normalize_groups(groups, entries)
         self._backend = backend
         self._candidates = candidates
@@ -260,6 +261,16 @@ class PVListEditor(QDialog):
             btn.clicked.connect(slot)
             r1.addWidget(btn)
         r1.addStretch()
+        b_imp = QPushButton("Import…")
+        b_imp.setToolTip("Load a PV list from a file (JSON exported from here, or a CSV with the columns "
+                         "group, label, pv, restore).  Nothing is stored until you press Save.")
+        b_imp.clicked.connect(self._import)
+        b_exp = QPushButton("Export…")
+        b_exp.setToolTip("Write this list to a file: JSON (a template for other profiles or computers) or "
+                         "CSV (edit in a spreadsheet).  Works on what you see here, saved or not.")
+        b_exp.clicked.connect(self._export)
+        r1.addWidget(b_imp)
+        r1.addWidget(b_exp)
         rv.addLayout(r1)
         r2 = QHBoxLayout()
         r2.addWidget(QLabel("Set group of selected:"))
@@ -517,6 +528,68 @@ class PVListEditor(QDialog):
                 "device": meta.get("device", ""), "signal": meta.get("signal", ""),
             })
         return bs.clean_entries(out)
+
+    def current_config(self) -> dict:
+        return {"entries": self.entries(), "energy_pv": self.result_energy_pv(),
+                "groups": self.result_groups()}
+
+    def apply_config(self, cfg: dict) -> None:
+        """Show ``cfg`` ({"entries","energy_pv","groups"}) in the editor (not stored yet)."""
+        entries = bs.clean_entries(cfg.get("entries", []))
+        self._groups = bs.normalize_groups(cfg.get("groups"), entries)
+        self.table.setRowCount(0)
+        for e in entries:
+            self._append(e)
+        self._count()
+        self.energy_pv.setEditText(cfg.get("energy_pv") or "")
+        self._refresh_group_widgets()
+
+    def _export(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export PV list", "pv_list.json", "PV list template (*.json);;Spreadsheet (*.csv)")
+        if not path:
+            return
+        try:
+            bs.save_list_file(path, self.current_config(), self._profile_name)
+        except (OSError, bs.SettingsError) as exc:
+            QMessageBox.warning(self, "Export", f"Could not write the file:\n{exc}")
+            return
+        self.lbl_count.setText(f"<b>PVs to save</b>: {self.table.rowCount()} &nbsp; "
+                               f"<span style='color:#4caf50'>exported to {path}</span>")
+
+    def _import(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Import PV list", "", "PV list (*.json *.csv);;All files (*)")
+        if not path:
+            return
+        try:
+            incoming = bs.load_list_file(path)
+        except bs.SettingsError as exc:
+            QMessageBox.warning(self, "Import", str(exc))
+            return
+        mode = "replace"
+        if self.table.rowCount():
+            box = QMessageBox(self)
+            box.setWindowTitle("Import PV list")
+            box.setText(f"The file has {len(incoming['entries'])} PVs; the editor already has "
+                        f"{self.table.rowCount()}.")
+            b_merge = box.addButton("Merge (add new PVs)", QMessageBox.ButtonRole.AcceptRole)
+            b_repl = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(QMessageBox.StandardButton.Cancel)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is b_merge:
+                mode = "merge"
+            elif clicked is b_repl:
+                mode = "replace"
+            else:
+                return
+        before = self.table.rowCount()
+        merged = bs.merge_configs(self.current_config(), incoming, mode)
+        self.apply_config(merged)
+        added = len(merged["entries"]) - (before if mode == "merge" else 0)
+        self.lbl_count.setText(f"<b>PVs to save</b>: {self.table.rowCount()} &nbsp; "
+                               f"<span style='color:#e8a33d'>imported {added} PV(s) - press Save to keep</span>")
 
     def result_energy_pv(self) -> str:
         return self.energy_pv.currentText().strip()
@@ -800,11 +873,15 @@ class BeamlineSettingsTab(QWidget):
         self.btn_restore.clicked.connect(self._restore)
         self.btn_edit = QPushButton("✎  Edit PV list…")
         self.btn_edit.clicked.connect(self._edit_pvs)
+        self.btn_copy = QPushButton("Copy list to profile…")
+        self.btn_copy.setToolTip("Copy this profile's PV list (and groups) into another profile's database")
+        self.btn_copy.clicked.connect(self._copy_to_profile)
         self.btn_delete = QPushButton("Delete")
         self.btn_delete.clicked.connect(self._delete)
         self.btn_rename = QPushButton("Edit name / comment…")
         self.btn_rename.clicked.connect(self._edit_meta)
-        for b in (self.btn_save, self.btn_restore, self.btn_edit, self.btn_rename, self.btn_delete):
+        for b in (self.btn_save, self.btn_restore, self.btn_edit, self.btn_copy, self.btn_rename,
+                  self.btn_delete):
             act.addWidget(b)
         act.addSpacing(20)
         act.addWidget(QLabel("Go to energy:"))
@@ -875,6 +952,7 @@ class BeamlineSettingsTab(QWidget):
         has_sel = self._selected_id() is not None
         self.btn_save.setEnabled(ok)
         self.btn_edit.setEnabled(ok)
+        self.btn_copy.setEnabled(ok)
         self.btn_refresh.setEnabled(self.profile_combo.count() > 0)
         for b in (self.btn_restore, self.btn_delete, self.btn_rename):
             b.setEnabled(ok and has_sel)
@@ -1069,7 +1147,7 @@ class BeamlineSettingsTab(QWidget):
         pv_map = self._pv_map_provider() or {}
         cands = bs.candidates_from_pv_map(pv_map, self._classes_provider() or {})
         dlg = PVListEditor(self._cfg["entries"], self._cfg["energy_pv"], cands, self._backend,
-                           self._cfg.get("groups"), self)
+                           self._cfg.get("groups"), self, profile=self._profile().get("name", ""))
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         entries, epv, groups = dlg.entries(), dlg.result_energy_pv(), dlg.result_groups()
@@ -1085,6 +1163,50 @@ class BeamlineSettingsTab(QWidget):
             self._cfg = cfg
             self._say(f"PV list saved: {len(cfg['entries'])} PV(s).", "#4caf50")
         self._run(_save, _done, busy_text="Saving PV list…")
+
+    def _copy_to_profile(self):
+        if self._store is None:
+            return
+        if not self._cfg["entries"]:
+            self._say("This profile's PV list is empty - nothing to copy.", "#e8a33d")
+            return
+        cur = self._profile().get("name", "")
+        others = [p for p in self._settings.get("profiles", [])
+                  if (p.get("mongo_db") or "").strip() and p.get("name") != cur]
+        if not others:
+            QMessageBox.information(self, "Copy PV list",
+                                    "No other profile has a MongoDB database (File > Connection Settings).")
+            return
+        name, ok = QInputDialog.getItem(self, "Copy PV list", f"Copy the PV list of ‘{cur}’ to profile:",
+                                        [p["name"] for p in others], 0, False)
+        if not ok:
+            return
+        target = next(p for p in others if p["name"] == name)
+        box = QMessageBox(self)
+        box.setWindowTitle("Copy PV list")
+        box.setText(f"Copy {len(self._cfg['entries'])} PVs to profile ‘{name}’?\n\n"
+                    "PV names belong to a beamline: check them in the other profile afterwards.")
+        b_merge = box.addButton("Merge (add new PVs)", QMessageBox.ButtonRole.AcceptRole)
+        b_repl = box.addButton("Replace its list", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is b_merge:
+            mode = "merge"
+        elif clicked is b_repl:
+            mode = "replace"
+        else:
+            return
+        cfg = dict(self._cfg)
+        host, port, db = target.get("mongo_host", "") or "localhost", target.get("mongo_port", 27017), target["mongo_db"]
+
+        def _copy(_p):
+            store = bs.connect(host, port, db)
+            return bs.copy_list_to_store(store, cfg, mode, profile=cur)
+
+        self._run(_copy, lambda saved: self._say(
+            f"Copied to ‘{name}’ ({mode}): its list now has {len(saved['entries'])} PV(s).", "#4caf50"),
+            busy_text=f"Copying to ‘{name}’…")
 
     def _save(self):
         if self._store is None:

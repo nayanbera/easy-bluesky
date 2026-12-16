@@ -214,6 +214,10 @@ in the log and therefore in the RE console widget.
   order; defaults Mono, Mirror, Ion chamber / BPM amplifier, Slits, Undulator, Other): **Groups…** (add / rename / delete / reorder;
   deleting moves PVs to 'Other', which always exists) and **New group…** in the editor; a name typed into a row is added too.
   `guess_group` suggests a group from device/signal/PV text. The restore flag (`default_restore`: off for readbacks, status, SET/STOP/HOME/jog/limits).
+- **Templates / copying the PV list**: editor *Export…* writes the list (entries, groups, energy PV) as JSON (`format: easy_bluesky_pv_list`) or
+  CSV (`group,label,pv,restore`); *Import…* reads either and merges (adds PVs not present) or replaces what is in the editor (stored only on
+  *Save*). The tab's *Copy list to profile…* writes the list into another profile's database (`copy_list_to_store`, merge or replace, logged
+  as `import_pv_list` there). Core: `export_config / import_config / save_list_file / load_list_file / merge_configs`.
 - **Save** = `capture_snapshot` (all PVs read together, energy from the energy PV, editable in the dialog). **Restore** = `plan_restore`
   (compare only) -> `RestoreDialog` (lists every PV that will change, per-row checkbox, explicit confirmation) -> `apply_restore`
   (groups sequentially in `group_order`, PVs of a group in parallel, `caput(wait=True)` then a read-back check; "stop after current

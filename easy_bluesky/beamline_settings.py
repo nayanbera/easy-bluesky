@@ -174,6 +174,128 @@ def rename_groups(entries, mapping: dict, deleted=()) -> list[dict]:
     return out
 
 
+# ── Import / export / templates ───────────────────────────────────────────────
+
+LIST_FORMAT = "easy_bluesky_pv_list"
+
+
+def export_config(cfg: dict, profile: str = "") -> dict:
+    """The PV list as a self-describing dict (write it with json.dump): a template other
+    profiles, computers or colleagues can import."""
+    entries = clean_entries(cfg.get("entries", []))
+    return {"format": LIST_FORMAT, "version": 1, "profile": profile,
+            "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "user": _user(),
+            "energy_pv": (cfg.get("energy_pv") or "").strip(),
+            "groups": normalize_groups(cfg.get("groups"), entries), "entries": entries}
+
+
+def import_config(data) -> dict:
+    """Validate an exported dict -> {"entries", "energy_pv", "groups"}.  Raises SettingsError."""
+    if not isinstance(data, dict) or data.get("format") != LIST_FORMAT:
+        raise SettingsError("This is not an EasyBluesky PV-list file (export one from the PV list editor).")
+    if int(data.get("version", 1)) > 1:
+        raise SettingsError("This PV list was written by a newer EasyBluesky; update the app to read it.")
+    entries = clean_entries(data.get("entries", []))
+    return {"entries": entries, "energy_pv": str(data.get("energy_pv", "")).strip(),
+            "groups": normalize_groups(data.get("groups"), entries)}
+
+
+_CSV_COLUMNS = ["group", "label", "pv", "restore"]
+
+
+def entries_to_csv(entries) -> str:
+    """CSV with columns group,label,pv,restore (edit in a spreadsheet, import back)."""
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(_CSV_COLUMNS)
+    for e in clean_entries(entries):
+        w.writerow([e["group"], e["label"], e["pv"], "yes" if e["restore"] else "no"])
+    return buf.getvalue()
+
+
+def entries_from_csv(text: str) -> list[dict]:
+    """Entries from CSV.  Header names (case-insensitive): pv (required), label, group, restore
+    (yes/no/1/0/true/false; default = the usual default for that PV).  Without a header a
+    single column is read as PV names."""
+    import csv
+    import io
+    rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
+    if not rows:
+        return []
+    head = [c.strip().lower() for c in rows[0]]
+    if "pv" in head:
+        idx = {name: head.index(name) for name in _CSV_COLUMNS if name in head}
+        body = rows[1:]
+    elif len(head) == 1:
+        idx, body = {"pv": 0}, rows
+    else:
+        raise SettingsError("CSV needs a header row with at least a 'pv' column "
+                            "(optional: group, label, restore).")
+    out = []
+    for r in body:
+        def cell(name):
+            i = idx.get(name)
+            return r[i].strip() if i is not None and i < len(r) else ""
+        pv = cell("pv")
+        if not pv:
+            continue
+        flag = cell("restore").lower()
+        restore = None if not flag else flag in ("1", "yes", "y", "true", "on", "x")
+        out.append(make_entry(pv, cell("label"), cell("group"), restore=restore))
+    return clean_entries(out)
+
+
+def save_list_file(path, cfg: dict, profile: str = "") -> None:
+    """Write the PV list: ``.csv`` -> spreadsheet columns, anything else -> JSON template."""
+    path = Path(path)
+    if path.suffix.lower() == ".csv":
+        path.write_text(entries_to_csv(cfg.get("entries", [])), encoding="utf-8")
+    else:
+        path.write_text(json.dumps(export_config(cfg, profile), indent=2), encoding="utf-8")
+
+
+def load_list_file(path) -> dict:
+    """Read a PV list written by ``save_list_file`` -> {"entries", "energy_pv", "groups"}."""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise SettingsError(f"Cannot read {path}: {exc}") from exc
+    if path.suffix.lower() == ".csv":
+        entries = entries_from_csv(text)
+        return {"entries": entries, "energy_pv": "", "groups": normalize_groups(None, entries)}
+    try:
+        return import_config(json.loads(text))
+    except json.JSONDecodeError as exc:
+        raise SettingsError(f"{path.name} is not valid JSON: {exc}") from exc
+
+
+def merge_configs(base: dict, incoming: dict, mode: str = "merge") -> dict:
+    """``replace``: the incoming list.  ``merge``: keep ``base``, add incoming PVs that are not in
+    it (by PV name), union of groups (base order first), keep the base energy PV if it has one."""
+    if mode == "replace":
+        entries = clean_entries(incoming.get("entries", []))
+        return {"entries": entries, "energy_pv": incoming.get("energy_pv", ""),
+                "groups": normalize_groups(incoming.get("groups"), entries)}
+    have = {e["pv"] for e in base.get("entries", [])}
+    entries = clean_entries(list(base.get("entries", []))
+                            + [e for e in incoming.get("entries", []) if e.get("pv") not in have])
+    groups = list(base.get("groups") or GROUPS)
+    groups += [g for g in (incoming.get("groups") or []) if g not in groups]
+    return {"entries": entries, "energy_pv": base.get("energy_pv") or incoming.get("energy_pv", ""),
+            "groups": normalize_groups(groups, entries)}
+
+
+def copy_list_to_store(target_store, cfg: dict, mode: str = "merge", profile: str = "") -> dict:
+    """Write ``cfg`` into another profile's database (merge or replace); returns the saved config."""
+    merged = merge_configs(target_store.load_config(), cfg, mode)
+    target_store.save_config(merged["entries"], merged["energy_pv"], groups=merged["groups"])
+    log_event(target_store, "import_pv_list", mode=mode, source_profile=profile, n_pv=len(merged["entries"]))
+    return target_store.load_config()
+
+
 # ── Values ────────────────────────────────────────────────────────────────────
 
 def jsonable(v):
