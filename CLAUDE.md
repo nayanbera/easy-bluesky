@@ -210,8 +210,10 @@ in the log and therefore in the RE console widget.
   `beamline_settings_log` (save / restore / edit / delete: who, when, what was written). The same events are also appended to
   `~/.easy_bluesky/beamline_settings_audit.jsonl`.
 - **PV list editor**: picks from the Devices PV map (`main._settings_pv_map`: live map, else the worker's saved copy) or a typed PV name;
-  each entry has a group (Mono, Mirror, Ion chamber / BPM amplifier, Slits, Undulator, Other, or a custom name; `guess_group` suggests
-  one from device/signal/PV text) and a *restore* flag (`default_restore`: off for readbacks, status, SET/STOP/HOME/jog/limits).
+  each entry has a group and a *restore* flag. The group list is editable per profile and stored in the config doc (`groups`, in restore
+  order; defaults Mono, Mirror, Ion chamber / BPM amplifier, Slits, Undulator, Other): **Groups…** (add / rename / delete / reorder;
+  deleting moves PVs to 'Other', which always exists) and **New group…** in the editor; a name typed into a row is added too.
+  `guess_group` suggests a group from device/signal/PV text. The restore flag (`default_restore`: off for readbacks, status, SET/STOP/HOME/jog/limits).
 - **Save** = `capture_snapshot` (all PVs read together, energy from the energy PV, editable in the dialog). **Restore** = `plan_restore`
   (compare only) -> `RestoreDialog` (lists every PV that will change, per-row checkbox, explicit confirmation) -> `apply_restore`
   (groups sequentially in `group_order`, PVs of a group in parallel, `caput(wait=True)` then a read-back check; "stop after current

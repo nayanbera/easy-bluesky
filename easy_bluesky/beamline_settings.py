@@ -5,7 +5,8 @@ lists so a CLI or an agent interface can use it later.
 
 Data (one MongoDB database per connection profile, so each beamline profile has its own):
 
-    beamline_settings_pvs   one document ``{"_id": "pv_list", "entries": [...], "energy_pv": ""}``
+    beamline_settings_pvs   one document ``{"_id": "pv_list", "entries": [...], "energy_pv": "", "groups": [...]}``
+                            (``groups`` = the profile's group names in restore order; editable)
     beamline_settings       one document per snapshot (``pvs`` holds the values)
     beamline_settings_log   who saved / restored / edited what, and when
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 import getpass
 import json
 import math
+import re
 import socket
 import time
 import uuid
@@ -32,12 +34,18 @@ GROUPS = ["Mono", "Mirror", "Ion chamber / BPM amplifier", "Slits", "Undulator",
 # Substrings (lower case) that suggest a group.  First match in this order wins.
 _GROUP_RULES = [
     ("Slits",       ("slit",)),
-    ("Undulator",   ("undulator", "taper", "harmonic")),
+    ("Undulator",   ("undulator", "taper", "harmonic")),     # + whole words, see _GROUP_WORDS
     ("Mirror",      ("mirror", "hfm", "vfm", "_mir", "mir_", "bender", "kb_", "_kb")),
     ("Mono",        ("mono", "dcm", "bragg", "energy", "crystal", "monochrom", "hrm")),
     ("Ion chamber / BPM amplifier",
                     ("sr570", "sens", "gain", "ionch", "ion_ch", "ic_", "bpm", "amplifier",
                      "preamp", "femto", "keithley", "offset", "i0", "i_0")),
+]
+
+# Whole-word hints (split on anything that is not a letter or digit): short names that would
+# give false matches as substrings ("und" in "round").
+_GROUP_WORDS = [
+    ("Undulator", ("und", "ugap")),
 ]
 
 # Never written back by default (still saved and compared).
@@ -60,6 +68,10 @@ def guess_group(device: str = "", signal: str = "", pv: str = "", classname: str
     text = f"{device} {signal} {pv} {classname}".lower()
     for group, tokens in _GROUP_RULES:
         if any(t in text for t in tokens):
+            return group
+    words = set(re.split(r"[^a-z0-9]+", text))      # last resort: whole-word hints
+    for group, hints in _GROUP_WORDS:
+        if words & set(hints):
             return group
     return "Other"
 
@@ -124,14 +136,42 @@ def clean_entries(entries) -> list[dict]:
     return out
 
 
-def group_order(entries) -> list[str]:
-    """Groups in restore order: the standard order first, then custom groups as they appear."""
+def normalize_groups(groups=None, entries=()) -> list[str]:
+    """The profile's group list: given order, no blanks / duplicates, 'Other' always present, and
+    every group an entry uses.  ``None`` / empty -> the standard groups."""
+    out = []
+    for g in (groups or GROUPS):
+        g = str(g).strip()
+        if g and g not in out:
+            out.append(g)
+    for e in entries or []:
+        g = (e.get("group") or "Other").strip() or "Other"
+        if g not in out:
+            out.append(g)
+    if "Other" not in out:
+        out.append("Other")
+    return out
+
+
+def group_order(entries, groups=None) -> list[str]:
+    """Groups of ``entries`` in restore order: the profile's group list first (``groups``,
+    default the standard list), then any group not on that list as they appear."""
     present = [e.get("group") or "Other" for e in entries]
-    order = [g for g in GROUPS if g in present]
+    order = [g for g in (groups or GROUPS) if g in present]
     for g in present:
         if g not in order:
             order.append(g)
     return order
+
+
+def rename_groups(entries, mapping: dict, deleted=()) -> list[dict]:
+    """Entries with groups renamed per ``mapping`` {old: new}; groups in ``deleted`` -> 'Other'."""
+    out = []
+    for e in entries:
+        g = e.get("group") or "Other"
+        g = "Other" if g in deleted else mapping.get(g, g)
+        out.append({**e, "group": g})
+    return out
 
 
 # ── Values ────────────────────────────────────────────────────────────────────
@@ -369,13 +409,17 @@ class MemoryStore:
     """In-memory store with the same API as ``MongoStore`` (tests, dry runs)."""
 
     def __init__(self):
-        self._cfg, self._snaps, self._log = {"entries": [], "energy_pv": ""}, {}, []
+        self._cfg, self._snaps, self._log = {"entries": [], "energy_pv": "", "groups": list(GROUPS)}, {}, []
 
     def load_config(self) -> dict:
-        return json.loads(json.dumps(self._cfg))
+        cfg = json.loads(json.dumps(self._cfg))
+        cfg["groups"] = normalize_groups(cfg.get("groups"), cfg["entries"])
+        return cfg
 
-    def save_config(self, entries, energy_pv: str = "", user: str = "") -> None:
-        self._cfg = {"entries": clean_entries(entries), "energy_pv": energy_pv.strip()}
+    def save_config(self, entries, energy_pv: str = "", user: str = "", groups=None) -> None:
+        entries = clean_entries(entries)
+        self._cfg = {"entries": entries, "energy_pv": energy_pv.strip(),
+                     "groups": normalize_groups(groups, entries)}
 
     def list_snapshots(self) -> list[dict]:
         out = [{k: v for k, v in s.items() if k != "pvs"} for s in self._snaps.values()]
@@ -408,12 +452,16 @@ class MongoStore:
 
     def load_config(self) -> dict:
         doc = self._db[self.CFG].find_one({"_id": "pv_list"}) or {}
-        return {"entries": clean_entries(doc.get("entries", [])), "energy_pv": doc.get("energy_pv", "")}
+        entries = clean_entries(doc.get("entries", []))
+        return {"entries": entries, "energy_pv": doc.get("energy_pv", ""),
+                "groups": normalize_groups(doc.get("groups"), entries)}
 
-    def save_config(self, entries, energy_pv: str = "", user: str = "") -> None:
+    def save_config(self, entries, energy_pv: str = "", user: str = "", groups=None) -> None:
+        entries = clean_entries(entries)
         self._db[self.CFG].replace_one(
             {"_id": "pv_list"},
-            {"_id": "pv_list", "entries": clean_entries(entries), "energy_pv": energy_pv.strip(),
+            {"_id": "pv_list", "entries": entries, "energy_pv": energy_pv.strip(),
+             "groups": normalize_groups(groups, entries),
              "modified": time.time(), "modified_by": user or _user()},
             upsert=True)
 

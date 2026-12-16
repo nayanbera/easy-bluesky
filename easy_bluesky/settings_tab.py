@@ -13,7 +13,8 @@ from qtpy.QtGui import QColor
 from qtpy.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QInputDialog, QListWidget, QListWidgetItem, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import beamline_settings as bs
@@ -55,15 +56,120 @@ def _when(t) -> str:
         return ""
 
 
+# ── Groups dialog ─────────────────────────────────────────────────────────────
+
+class GroupsDialog(QDialog):
+    """Add, rename, delete and reorder the groups.  The order is the order in which a restore
+    writes them.  'Other' always exists; deleting a group moves its PVs to 'Other'."""
+
+    def __init__(self, groups, counts, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Groups")
+        self.resize(420, 420)
+        self._counts = counts
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Groups, in restore order (top is written first).\n"
+                             "Double-click a name to rename it."))
+        self.list = QListWidget()
+        for g in groups:
+            self._add_item(g, g)
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        for text, slot in (("Add…", self._add), ("Delete", self._delete),
+                           ("▲", lambda: self._move(-1)), ("▼", lambda: self._move(1))):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch()
+        lay.addLayout(row)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(self._ok)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+    def _add_item(self, text, orig):
+        it = QListWidgetItem(text)
+        it.setData(Qt.ItemDataRole.UserRole, orig)
+        n = self._counts.get(orig, 0) if orig else 0
+        it.setToolTip(f"{n} PV(s) in this group" if orig else "new group")
+        if text == "Other":
+            it.setToolTip("Always present: the group for PVs without another group")
+        else:
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
+        self.list.addItem(it)
+        return it
+
+    def _names(self):
+        return [self.list.item(i).text().strip() for i in range(self.list.count())]
+
+    def _add(self):
+        name, ok = QInputDialog.getText(self, "New group", "Group name:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in self._names():
+            QMessageBox.information(self, "Groups", f"‘{name}’ already exists.")
+            return
+        self.list.setCurrentItem(self._add_item(name, None))
+
+    def _delete(self):
+        it = self.list.currentItem()
+        if it is None:
+            return
+        if it.text() == "Other":
+            QMessageBox.information(self, "Groups", "‘Other’ cannot be deleted.")
+            return
+        n = self._counts.get(it.data(Qt.ItemDataRole.UserRole), 0)
+        if n and QMessageBox.question(
+                self, "Delete group", f"{n} PV(s) are in ‘{it.text()}’; they will move to ‘Other’.  Delete the group?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.list.takeItem(self.list.row(it))
+
+    def _move(self, d):
+        r = self.list.currentRow()
+        if r < 0 or not 0 <= r + d < self.list.count():
+            return
+        it = self.list.takeItem(r)
+        self.list.insertItem(r + d, it)
+        self.list.setCurrentRow(r + d)
+
+    def _ok(self):
+        names = self._names()
+        if any(not n for n in names) or len(set(names)) != len(names):
+            QMessageBox.warning(self, "Groups", "Group names must be non-empty and unique.")
+            return
+        if "Other" not in names:
+            QMessageBox.warning(self, "Groups", "‘Other’ must stay in the list.")
+            return
+        self.accept()
+
+    def result(self):
+        """(groups in order, {old name: new name} for renamed groups, set of deleted group names)."""
+        names, mapping, kept = [], {}, set()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            new, orig = it.text().strip(), it.data(Qt.ItemDataRole.UserRole)
+            names.append(new)
+            if orig:
+                kept.add(orig)
+                if new != orig:
+                    mapping[orig] = new
+        deleted = {g for g in self._counts if g not in kept}
+        return names, mapping, deleted
+
+
 # ── PV list editor ────────────────────────────────────────────────────────────
 
 class PVListEditor(QDialog):
     """Choose the PVs to save: pick from the Devices list or type a name; set group / restore flag."""
 
-    def __init__(self, entries, energy_pv, candidates, backend, parent=None):
+    def __init__(self, entries, energy_pv, candidates, backend, groups=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Beamline settings - PV list")
         self.resize(1150, 640)
+        self._groups = bs.normalize_groups(groups, entries)
         self._backend = backend
         self._candidates = candidates
         self._jobs = []
@@ -94,7 +200,7 @@ class PVListEditor(QDialog):
         self.search.textChanged.connect(self._fill_tree)
         row.addWidget(self.search, 1)
         self.grp_filter = QComboBox()
-        self.grp_filter.addItems(["All groups"] + bs.GROUPS)
+        self.grp_filter.addItems(["All groups"] + self._groups)
         self.grp_filter.currentIndexChanged.connect(self._fill_tree)
         row.addWidget(self.grp_filter)
         lv.addLayout(row)
@@ -159,11 +265,20 @@ class PVListEditor(QDialog):
         r2.addWidget(QLabel("Set group of selected:"))
         self.set_group = QComboBox()
         self.set_group.setEditable(True)
-        self.set_group.addItems(bs.GROUPS)
+        self.set_group.addItems(self._groups)
         r2.addWidget(self.set_group)
         bg = QPushButton("Apply")
         bg.clicked.connect(self._apply_group)
         r2.addWidget(bg)
+        bn = QPushButton("New group…")
+        bn.setToolTip("Create a group (for parameters not covered by the standard groups) and put the "
+                      "selected rows in it")
+        bn.clicked.connect(self._new_group)
+        r2.addWidget(bn)
+        bm = QPushButton("Groups…")
+        bm.setToolTip("Add, rename, delete and reorder groups (the order is the restore order)")
+        bm.clicked.connect(self._manage_groups)
+        r2.addWidget(bm)
         r2.addSpacing(14)
         br = QPushButton("Restore on/off")
         br.setToolTip("Toggle the Restore flag of the selected rows.\n"
@@ -248,9 +363,61 @@ class PVListEditor(QDialog):
     def _group_combo(self, group):
         cb = QComboBox()
         cb.setEditable(True)
-        cb.addItems(bs.GROUPS)
+        cb.addItems(self._groups)
         cb.setCurrentText(group or "Other")
         return cb
+
+    def _row_groups(self) -> list:
+        return [self.table.cellWidget(r, 1).currentText().strip() or "Other"
+                for r in range(self.table.rowCount())]
+
+    def _refresh_group_widgets(self, row_groups=None):
+        """Rebuild every group drop-down from self._groups (rows keep / get ``row_groups``)."""
+        row_groups = row_groups if row_groups is not None else self._row_groups()
+        for r, g in enumerate(row_groups):
+            cb = self.table.cellWidget(r, 1)
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItems(self._groups)
+            cb.setCurrentText(g)
+            cb.blockSignals(False)
+        cur = self.set_group.currentText()
+        self.set_group.clear()
+        self.set_group.addItems(self._groups)
+        self.set_group.setCurrentText(cur if cur in self._groups else self._groups[0])
+        f = self.grp_filter.currentText()
+        self.grp_filter.blockSignals(True)
+        self.grp_filter.clear()
+        self.grp_filter.addItems(["All groups"] + self._groups)
+        self.grp_filter.setCurrentText(f if f in self._groups else "All groups")
+        self.grp_filter.blockSignals(False)
+        self._fill_tree()
+
+    def _manage_groups(self):
+        # a group typed straight into a row is a real group too: list it before editing
+        self._groups = bs.normalize_groups(self._groups, [{"group": g} for g in self._row_groups()])
+        counts = {}
+        for g in self._row_groups():
+            counts[g] = counts.get(g, 0) + 1
+        dlg = GroupsDialog(self._groups, counts, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        names, mapping, deleted = dlg.result()
+        rows = bs.rename_groups([{"group": g} for g in self._row_groups()], mapping, deleted)
+        self._groups = bs.normalize_groups(names)
+        self._refresh_group_widgets([r["group"] for r in rows])
+
+    def _new_group(self):
+        name, ok = QInputDialog.getText(self, "New group", "Group name:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name not in self._groups:
+            self._groups.append(name)
+            self._refresh_group_widgets()
+        self.set_group.setCurrentText(name)
+        for r in self._rows():
+            self.table.cellWidget(r, 1).setCurrentText(name)
 
     def _append(self, e):
         if e["pv"] in self._chosen_pvs():
@@ -353,6 +520,10 @@ class PVListEditor(QDialog):
 
     def result_energy_pv(self) -> str:
         return self.energy_pv.currentText().strip()
+
+    def result_groups(self) -> list[str]:
+        """Group list in order, including any group typed straight into a row."""
+        return bs.normalize_groups(self._groups, self.entries())
 
 
 # ── Save dialog ───────────────────────────────────────────────────────────────
@@ -593,7 +764,7 @@ class BeamlineSettingsTab(QWidget):
         self._busy_check = busy_check
         self._backend = backend or bs.EpicsBackend()
         self._store = None
-        self._cfg = {"entries": [], "energy_pv": ""}
+        self._cfg = {"entries": [], "energy_pv": "", "groups": list(bs.GROUPS)}
         self._snaps: list[dict] = []
         self._detail = None              # full snapshot shown on the right
         self._rows: list[dict] = []
@@ -856,7 +1027,7 @@ class BeamlineSettingsTab(QWidget):
         self.detail_title.setText(
             f"<b>{snap.get('name', '')}</b>  {f'{e:.4f} keV' if isinstance(e, (int, float)) else ''}   "
             f"- {n_diff} differ from now" + (f"<br><i>{snap['comment']}</i>" if snap.get("comment") else ""))
-        order = bs.group_order(snap["pvs"])
+        order = bs.group_order(snap["pvs"], self._cfg.get("groups"))
         rows = sorted(self._rows, key=lambda r: order.index(r["group"]) if r["group"] in order else 99)
         if self.chk_diff.isChecked():
             rows = [r for r in rows if r["status"] != "same"]
@@ -897,16 +1068,17 @@ class BeamlineSettingsTab(QWidget):
             return
         pv_map = self._pv_map_provider() or {}
         cands = bs.candidates_from_pv_map(pv_map, self._classes_provider() or {})
-        dlg = PVListEditor(self._cfg["entries"], self._cfg["energy_pv"], cands, self._backend, self)
+        dlg = PVListEditor(self._cfg["entries"], self._cfg["energy_pv"], cands, self._backend,
+                           self._cfg.get("groups"), self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        entries, epv = dlg.entries(), dlg.result_energy_pv()
+        entries, epv, groups = dlg.entries(), dlg.result_energy_pv(), dlg.result_groups()
         store = self._store
 
         def _save(_p):
-            store.save_config(entries, epv)
+            store.save_config(entries, epv, groups=groups)
             bs.log_event(store, "edit_pv_list", profile=self._profile().get("name", ""), n_pv=len(entries),
-                         energy_pv=epv)
+                         energy_pv=epv, groups=groups)
             return store.load_config()
 
         def _done(cfg):
@@ -967,7 +1139,8 @@ class BeamlineSettingsTab(QWidget):
 
         def _done(cur):
             rows = bs.plan_restore(snap["pvs"], cur)
-            dlg = RestoreDialog(snap, rows, self._backend, bs.group_order(snap["pvs"]), self._busy_check, self)
+            dlg = RestoreDialog(snap, rows, self._backend,
+                                bs.group_order(snap["pvs"], self._cfg.get("groups")), self._busy_check, self)
             dlg.exec()
             if dlg.results is not None:
                 bad = [r for r in dlg.results if not r["ok"]]
