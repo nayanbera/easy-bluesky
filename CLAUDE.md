@@ -202,6 +202,23 @@ in the log and therefore in the RE console widget.
 
 ▲/▼ buttons (next to Remove), Alt+Up/Alt+Down on the list, and *Move up/down* in the context menu call `_step_selected(±1)`. `_plan_step_moves(uids, selected, delta)` (pure) returns `[(uid, new_index)]`, processed from the leading edge so a selected block moves as a block and items already at the top/bottom stay; each move is a `worker.move_item(uid, index)` (same API as drag-reorder). Disabled while loop mode is active; sets `_needs_renumber`.
 
+## Beamline Settings tab (snapshots of PVs per energy)
+
+`settings_tab.py` (GUI) over `beamline_settings.py` (Qt-free core; dicts/lists only, injectable `backend` and `store`).
+- **Data** lives in the profile's own MongoDB database (so per beamline profile, shared by every client): `beamline_settings_pvs`
+  (`{"_id":"pv_list","entries":[...],"energy_pv"}`), `beamline_settings` (one doc per snapshot, `pvs` = saved values),
+  `beamline_settings_log` (save / restore / edit / delete: who, when, what was written). The same events are also appended to
+  `~/.easy_bluesky/beamline_settings_audit.jsonl`.
+- **PV list editor**: picks from the Devices PV map (`main._settings_pv_map`: live map, else the worker's saved copy) or a typed PV name;
+  each entry has a group (Mono, Mirror, Ion chamber / BPM amplifier, Slits, Undulator, Other, or a custom name; `guess_group` suggests
+  one from device/signal/PV text) and a *restore* flag (`default_restore`: off for readbacks, status, SET/STOP/HOME/jog/limits).
+- **Save** = `capture_snapshot` (all PVs read together, energy from the energy PV, editable in the dialog). **Restore** = `plan_restore`
+  (compare only) -> `RestoreDialog` (lists every PV that will change, per-row checkbox, explicit confirmation) -> `apply_restore`
+  (groups sequentially in `group_order`, PVs of a group in parallel, `caput(wait=True)` then a read-back check; "stop after current
+  group"). Blocked while a plan/queue runs (`main._settings_busy_reason`). Snapshots are never interpolated; "Go to energy" only finds
+  the nearest one.
+- Written directly over Channel Access from the GUI computer (decision: not through the RE Manager).
+
 ## Queue Manager — history list
 
 `queue_manager.py` — `QueueManager`:

@@ -70,6 +70,7 @@ from .devices_plans_tab import DevicesPlansTab
 from .pv_watchdog import PVWatchdogTab
 from .mongo_browser import MongoDataBrowserTab
 from .hdf5_browser import HDF5BrowserTab
+from .settings_tab import BeamlineSettingsTab
 from .re_console import REConsoleWidget
 from .ai_assistant import AIAssistantWindow
 
@@ -1110,6 +1111,11 @@ class MainWindow(QMainWindow):
         self.watchdog_tab       = PVWatchdogTab()
         self.mongo_browser      = MongoDataBrowserTab(self._conn_settings)
         self.hdf5_viewer        = HDF5BrowserTab(self._conn_settings)
+        self.settings_tab       = BeamlineSettingsTab(
+            self._conn_settings,
+            pv_map_provider=self._settings_pv_map,
+            classes_provider=lambda: getattr(self.devices_plans_tab, "_device_classes", {}),
+            busy_check=self._settings_busy_reason)
         self.experiments_tab.update_settings(self._conn_settings)
         # Set initial profile so _load_active_experiment reads the right slot.
         initial_profile = get_active_profile_name(self._conn_settings)
@@ -1127,6 +1133,7 @@ class MainWindow(QMainWindow):
         self.tabs.setCornerWidget(self.experiments_tab.eta_panel, Qt.Corner.TopRightCorner)
         self.tabs.addTab(self.plan_builder,      "🔧  Plan Builder")
         self.tabs.addTab(self.devices_plans_tab, "🔬  Devices & Plans")
+        self.tabs.addTab(self.settings_tab,      "⚙  Beamline Settings")
         self.tabs.addTab(self.watchdog_tab,      "🔭  PV Watchdog")
         self.tabs.addTab(self.mongo_browser,     "📊  MongoDB Browser")
         self.tabs.addTab(self.hdf5_viewer,       "🗄  HDF5 Viewer")
@@ -1891,6 +1898,27 @@ class MainWindow(QMainWindow):
         if from_closed:
             self._reupload_after_open = True
 
+    def _settings_pv_map(self) -> dict:
+        """PV names of the Devices list for the Beamline Settings PV picker (live map, else the
+        copy saved on disk by the worker)."""
+        pv_map = getattr(self.devices_plans_tab, "_active_epics_map", None) or {}
+        if not pv_map:
+            try:
+                pv_map = self.worker._load_pv_names_cache() or {}
+            except Exception:
+                pv_map = {}
+        return pv_map
+
+    def _settings_busy_reason(self) -> str:
+        """Non-empty text = restoring beamline settings must not start now."""
+        et = self.experiments_tab
+        if et._re_state in ("running", "paused") or et._manager_state in (
+                "executing_queue", "executing_plan", "starting_queue", "executing_task",
+            "starting_task"):
+            return ("A plan or the queue is running (or paused).  Wait until it has finished, or stop "
+                    "it, before restoring beamline settings.")
+        return ""
+
     def _on_pv_names_ready_reupload(self, _pv_map: dict):
         self.worker.request_plan_origins()
         if self._reupload_after_open:
@@ -2482,6 +2510,7 @@ class MainWindow(QMainWindow):
             self.re_bar.set_disconnected()
         self.experiments_tab.live_viewer.restart_zmq(doc)
         self.mongo_browser.update_settings(self._conn_settings)
+        self.settings_tab.update_settings(self._conn_settings)
         self.experiments_tab.update_settings(self._conn_settings)
         self.experiments_tab.set_profile(name)
         self.watchdog_tab.load_for_profile(name)
@@ -2841,6 +2870,7 @@ class MainWindow(QMainWindow):
         active = get_active_profile_name(self._conn_settings)
         self.re_bar.update_profiles(names, active)
         self.mongo_browser.update_settings(self._conn_settings)
+        self.settings_tab.update_settings(self._conn_settings)
         self.experiments_tab.update_settings(self._conn_settings)
         _all_names = [p.get("name", "") for p in self._conn_settings.get("profiles", [])]
         self.watchdog_tab.update_profiles(_all_names)
