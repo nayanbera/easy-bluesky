@@ -418,7 +418,9 @@ class LiveViewer(QWidget):
             return      # baseline (or other) stream — not plotted here
         if name == "start":
             self.scan_start_doc.emit(doc)
-            self.scan_total_points.emit(int(doc.get("num_points") or 0))
+            # Expected number of EVENTS: plans that take several frames per point report
+            # md["num_events"]; otherwise bluesky's num_points (one event per point).
+            self.scan_total_points.emit(int(doc.get("num_events") or doc.get("num_points") or 0))
             # Save current selections before resetting so they can be restored
             # when the new run's descriptor arrives (if signals match).
             self._saved_x = self._x_signal or ""

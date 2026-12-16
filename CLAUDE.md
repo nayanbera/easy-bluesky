@@ -344,6 +344,9 @@ The queue bar uses ZMQ document counts, not poll-loop state:
 - `update_compact_queue()` no longer resets queue counters.
 - **Loop mode overrides**: `_update_progress_bars` checks `_server_loop_active` first. Infinite loop (`n_cycles==0`) → bar hidden. Finite loop → bar shows `"Loop: cycle X / N  (Y / Z plans)"` instead of event counts.
 
+- **Total for the plan bar = start doc `num_events`, else `num_points`** (`live_viewer._on_doc`). Bluesky's `num_points` counts scan *points*;
+  plans that take several frames per point (`rel_scan_w_time_n_delay`, `list_scan_w_time_n_delay`, the ASWAXS energy core) set
+  `md["num_events"] = points × frames`, otherwise the bar overflows and the estimate is too short.
 - **Plans that call `open_run(md=md)` by hand must set `md.setdefault("num_points", <expected events>)`** before it (one event per
   `trigger_and_read`). Without it the plan bar has no total (falls back to the average duration, "running longer than typical").
   Events are still counted and the stall watchdog works (a start doc alone marks the plan as running; `_pending_start_seen`).
