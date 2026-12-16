@@ -1123,6 +1123,8 @@ class MainWindow(QMainWindow):
         )
 
         self.tabs.addTab(self.experiments_tab,   "🧪  Experiments")
+        # Large plan / queue time-left read-out in the top-right corner, visible on every tab
+        self.tabs.setCornerWidget(self.experiments_tab.eta_panel, Qt.Corner.TopRightCorner)
         self.tabs.addTab(self.plan_builder,      "🔧  Plan Builder")
         self.tabs.addTab(self.devices_plans_tab, "🔬  Devices & Plans")
         self.tabs.addTab(self.watchdog_tab,      "🔭  PV Watchdog")

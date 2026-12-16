@@ -1876,6 +1876,22 @@ class ExperimentsTab(QWidget):
         self._queue_bar.setFixedHeight(16)
         vlay.addWidget(self._queue_bar)
 
+        # Large "time left" read-out for plan and queue.  Not in this tab's layout: main.py
+        # places it in the top-right corner of the tab bar, so it is readable from across the
+        # room and from every tab.  The bars above keep their own text.
+        self.eta_panel = QWidget()
+        _eta_lay = QHBoxLayout(self.eta_panel)
+        _eta_lay.setContentsMargins(8, 0, 12, 0)
+        _eta_lay.setSpacing(22)
+        self._eta_plan_lbl = QLabel("")
+        self._eta_queue_lbl = QLabel("")
+        for _lbl in (self._eta_plan_lbl, self._eta_queue_lbl):
+            _lbl.setTextFormat(Qt.TextFormat.RichText)
+            _eta_lay.addWidget(_lbl)
+        self._eta_plan_lbl.setToolTip("Time left for the running plan")
+        self._eta_queue_lbl.setToolTip("Time left for the whole queue")
+        self.eta_panel.setVisible(False)
+
         lbl_con = QLabel("CONSOLE")
         lbl_con.setObjectName("section_title")
         vlay.addWidget(lbl_con)
@@ -3337,6 +3353,9 @@ class ExperimentsTab(QWidget):
             db_est  = _legacy
             db_conf = "mean (log)" if _legacy else None
 
+        plan_left  = None      # seconds, for the large read-out (None = unknown)
+        queue_left = None
+
         # ── Plan progress bar ──────────────────────────────────────────────────
         if running and total > 0 and done > total:
             # More events than the plan declared (e.g. num_points counted points, not frames):
@@ -3367,6 +3386,7 @@ class ExperimentsTab(QWidget):
                 # never promise less than they took.
                 if db_est and db_est > 0:
                     secs = max(secs, db_est - elapsed)
+                plan_left = secs
                 conf_tag = f" [{db_conf}]" if db_conf and "live" in db_conf else ""
                 self._plan_bar.setFormat(
                     f"Plan: %v / %m events  (~{self._format_duration(secs)} left"
@@ -3382,6 +3402,7 @@ class ExperimentsTab(QWidget):
             self._plan_bar.setValue(int(frac * 1000))
             remaining = max(0.0, db_est - elapsed)
             event_str = f"  {done} events" if done > 0 else ""
+            plan_left = remaining if elapsed < db_est else None
             if elapsed >= db_est:
                 self._plan_bar.setFormat(
                     f"Plan:{event_str}  running longer than the typical "
@@ -3463,9 +3484,11 @@ class ExperimentsTab(QWidget):
                     if n_remaining > 0:
                         per_plan = db_est if db_est and db_est > 0 else (total * avg_interval + 2 * t_init)
                         secs_left += n_remaining * per_plan
+                    queue_left = secs_left
                     time_str = f"  (~{self._format_duration(secs_left)} left)"
                 elif running and db_est and db_est > 0:
                     secs_left = max(0.0, db_est * (1.0 - min(elapsed / db_est, 1.0))) + n_remaining * db_est
+                    queue_left = secs_left
                     time_str  = f"  (~{self._format_duration(secs_left)} left  [{db_conf}])"
                 else:
                     time_str = ""
@@ -3476,6 +3499,26 @@ class ExperimentsTab(QWidget):
                 self._queue_bar.setVisible(True)
         else:
             self._queue_bar.setVisible(False)
+
+        self._update_eta_labels(plan_left, queue_left)
+
+    def _update_eta_labels(self, plan_left, queue_left) -> None:
+        """Large time-left read-out (top right).  A label shows while its bar is shown:
+        the time when an estimate exists, otherwise an em dash."""
+        def _html(caption, secs):
+            val = self._format_duration(secs) if secs is not None else "—"
+            return (f"<span style='font-size:11px; color:#8a8a8a;'>{caption}&nbsp;</span>"
+                    f"<span style='font-size:22px; font-weight:600;'>{val}</span>")
+
+        plan_on  = self._plan_bar.isVisibleTo(self)
+        queue_on = self._queue_bar.isVisibleTo(self)
+        self._eta_plan_lbl.setVisible(plan_on)
+        self._eta_queue_lbl.setVisible(queue_on)
+        if plan_on:
+            self._eta_plan_lbl.setText(_html("PLAN", plan_left))
+        if queue_on:
+            self._eta_queue_lbl.setText(_html("QUEUE", queue_left))
+        self.eta_panel.setVisible(plan_on or queue_on)
 
     # ── End ETA estimation ──────────────────────────────────────────────────────
 
