@@ -29,7 +29,7 @@ from qtpy.QtWidgets import (
 
 
 from .config import PLOT_COLORS
-from .plot_tools import setup_crosshair, smart_legend_position, TwoDMapWidget
+from .plot_tools import setup_crosshair, smart_legend_position, TwoDMapWidget, SmoothControls
 from . import peak_fit as _peak_fit
 from .curve_fit_dialog import FitParamsDialog as _FitParamsDialog
 
@@ -1106,6 +1106,9 @@ class MongoDataBrowserTab(QWidget):
         )
         self._deriv_combo.currentIndexChanged.connect(self._auto_plot)
 
+        self._smooth = SmoothControls()
+        self._smooth.changed.connect(self._auto_plot)
+
         _1d_bar.addWidget(_vline())
         _1d_bar.addWidget(QLabel("Fit:"))
         self._fit_model_combo = QComboBox()
@@ -1267,6 +1270,8 @@ class MongoDataBrowserTab(QWidget):
         lbl_deriv.setStyleSheet("font-size: 11px;")
         bot_bar.addWidget(lbl_deriv)
         bot_bar.addWidget(self._deriv_combo)
+        bot_bar.addWidget(_vline())
+        bot_bar.addWidget(self._smooth)
         bot_bar.addWidget(_vline())
         self._stats_cb = QCheckBox("Stats")
         self._stats_cb.setToolTip("Show mean ± σ band and RSD panel (≥2 runs selected)")
@@ -1916,6 +1921,9 @@ class MongoDataBrowserTab(QWidget):
                 # Poisson σ in linear space (before derivative / log transforms)
                 sigma = _poisson_sigma(y_raw, norm_raw)
 
+                # Smoothing (display only): after normalization, before derivative / log
+                y, sigma = self._smooth.apply(y, sigma)
+
                 # Derivative (applied after normalization, before log)
                 if deriv_mode > 0:
                     _, y, sigma = self._apply_deriv(x, y, sigma, order=deriv_mode)
@@ -2443,6 +2451,8 @@ class MongoDataBrowserTab(QWidget):
                         y = np.where(norm_arr != 0, y / norm_arr, np.nan)
 
                 sigma = _poisson_sigma(y_raw, norm_arr)
+
+                y, sigma = self._smooth.apply(y, sigma)
 
                 if deriv_mode > 0:
                     _, y, sigma = self._apply_deriv(x, y, sigma, order=deriv_mode)

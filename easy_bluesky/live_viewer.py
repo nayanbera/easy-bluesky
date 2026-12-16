@@ -24,7 +24,7 @@ from qtpy.QtWidgets import (
 )
 from qtpy.QtCore import Qt, QThread, Signal
 from .config import PLOT_COLORS, ZMQ_DOC_ADDR
-from .plot_tools import setup_crosshair, smart_legend_position, TwoDMapWidget
+from .plot_tools import setup_crosshair, smart_legend_position, TwoDMapWidget, SmoothControls
 from . import peak_fit as _peak_fit
 
 
@@ -368,6 +368,10 @@ class LiveViewer(QWidget):
         self._deriv_combo.setFixedWidth(90)
         self._deriv_combo.currentIndexChanged.connect(self._update_plot)
         bot.addWidget(self._deriv_combo)
+
+        self._smooth = SmoothControls()
+        self._smooth.changed.connect(self._update_plot)
+        bot.addWidget(self._smooth)
 
         self.coord_label = QLabel("")
         self.coord_label.setObjectName("dim_text")
@@ -816,6 +820,8 @@ class LiveViewer(QWidget):
 
             sigma = _poisson_sigma(y_raw, norm_raw)
 
+            y, sigma = self._smooth.apply(y, sigma)     # display only
+
             deriv_mode = self._deriv_combo.currentIndex()
             if deriv_mode > 0:
                 _, y, sigma = self._apply_deriv(x, y, sigma, order=deriv_mode)
@@ -854,6 +860,8 @@ class LiveViewer(QWidget):
         y_label = ", ".join(y_signals) if y_signals else "Y"
         if norm_key:
             y_label += f"  /  {norm_key}"
+        if self._smooth.active:
+            y_label += f"  [smoothed: {self._smooth.label()}]"
         deriv_mode = self._deriv_combo.currentIndex()
         if deriv_mode == 1:
             y_label += "  [dy/dx]"

@@ -9,9 +9,85 @@ except ImportError:
 
 from qtpy.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QCheckBox, QPushButton,
-    QMessageBox,
+    QMessageBox, QSpinBox,
 )
 from qtpy.QtCore import Qt, QObject, QEvent, QRectF, Signal
+
+
+class SmoothControls(QWidget):
+    """'Smooth: [method] [window pts]' for the 1-D viewers (Live, MongoDB Browser, HDF5 Viewer).
+
+    ``apply(y, sigma)`` runs the shared filter (smoothing.py); ``changed`` fires on any edit.
+    Smoothing is display-only: fits and exports keep using the raw data.
+    """
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from .smoothing import METHODS, DEFAULT_WINDOW, MAX_WINDOW
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lbl = QLabel("Smooth:")
+        lbl.setStyleSheet("font-size: 11px;")
+        lay.addWidget(lbl)
+        self.combo = QComboBox()
+        self.combo.addItems(METHODS)
+        self.combo.setFixedHeight(22)
+        self.combo.setFixedWidth(112)
+        self.combo.setToolTip(
+            "Smooth the plotted curve (display only; fits use the raw data).\n"
+            "Moving avg: boxcar over the window.\n"
+            "Savitzky-Golay: cubic fit in the window, keeps peak height and width best.\n"
+            "Gaussian: weights fall off with distance, sigma = window / 4.\n"
+            "Works on point order; x positions and point count do not change.\n"
+            "Applied after normalisation, before the derivative and log transforms;\n"
+            "error bars are propagated.")
+        lay.addWidget(self.combo)
+        self.spin = QSpinBox()
+        self.spin.setRange(3, MAX_WINDOW)
+        self.spin.setSingleStep(2)
+        self.spin.setValue(DEFAULT_WINDOW)
+        self.spin.setSuffix(" pts")
+        self.spin.setFixedHeight(22)
+        self.spin.setFixedWidth(70)
+        self.spin.setToolTip("Window length in points (odd)")
+        self.spin.wheelEvent = lambda e: e.ignore()
+        self.spin.setEnabled(False)
+        lay.addWidget(self.spin)
+        self.combo.currentIndexChanged.connect(self._on_edit)
+        self.spin.valueChanged.connect(self._on_edit)
+
+    def _on_edit(self, *_):
+        w = self.spin.value()
+        if w % 2 == 0:                       # keep the window odd
+            self.spin.blockSignals(True)
+            self.spin.setValue(w + 1)
+            self.spin.blockSignals(False)
+        self.spin.setEnabled(self.active)
+        self.changed.emit()
+
+    @property
+    def active(self) -> bool:
+        return self.combo.currentIndex() > 0
+
+    @property
+    def method(self) -> str:
+        return self.combo.currentText()
+
+    @property
+    def window(self) -> int:
+        return self.spin.value()
+
+    def apply(self, y, sigma=None):
+        """Return (y, sigma) smoothed with the current settings (unchanged when off)."""
+        if not self.active:
+            return y, sigma
+        from .smoothing import smooth
+        return smooth(y, self.method, self.window, sigma)
+
+    def label(self) -> str:
+        return f"{self.method} {self.window} pts" if self.active else ""
 
 
 _COORD_PLACEHOLDER = "  X: ————————   Y: ————————"
