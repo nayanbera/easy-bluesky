@@ -218,6 +218,11 @@ in the log and therefore in the RE console widget.
   CSV (`group,label,pv,restore`); *Import…* reads either and merges (adds PVs not present) or replaces what is in the editor (stored only on
   *Save*). The tab's *Copy list to profile…* writes the list into another profile's database (`copy_list_to_store`, merge or replace, logged
   as `import_pv_list` there). Core: `export_config / import_config / save_list_file / load_list_file / merge_configs`.
+- **Sorting / partial restore**: the snapshot table, the detail table and the editor's available-PV tree sort by clicking a header (Qt sorting with
+  `_SortItem`/`_KEY`: energy, time and counts sort numerically, groups by restore order, status puts differences first; the user's sort survives a
+  refresh). The editor's chosen-PV table holds widgets, so a header click re-builds it in the new order (`_sort_table`) and that order is what is
+  saved. Restoring only some PVs: select rows in the detail table -> *Restore selected PVs…* (`_restore(only=...)`, others listed but unticked);
+  the restore dialog also has Select All / None / only-group.
 - **Save** = `capture_snapshot` (all PVs read together, energy from the energy PV, editable in the dialog). **Restore** = `plan_restore`
   (compare only) -> `RestoreDialog` (lists every PV that will change, per-row checkbox, explicit confirmation) -> `apply_restore`
   (groups sequentially in `group_order`, PVs of a group in parallel, `caput(wait=True)` then a read-back check; "stop after current

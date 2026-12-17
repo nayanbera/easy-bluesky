@@ -39,8 +39,25 @@ class _Job(QThread):
             self.failed.emit(str(exc) or type(exc).__name__)
 
 
-def _ro(text, color=None, align=None):
-    it = QTableWidgetItem(text)
+_KEY = Qt.ItemDataRole.UserRole + 1          # sort key stored on an item (numbers sort as numbers)
+
+
+class _SortItem(QTableWidgetItem):
+    """Table item that sorts by an explicit key (energy, time, count ...) instead of its text."""
+
+    def __lt__(self, other):
+        a, b = self.data(_KEY), other.data(_KEY)
+        if a is None or b is None:
+            return self.text().lower() < other.text().lower()
+        try:
+            return a < b
+        except TypeError:
+            return str(a) < str(b)
+
+
+def _ro(text, color=None, align=None, key=None):
+    it = _SortItem(text)
+    it.setData(_KEY, key if key is not None else text.lower())
     it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
     if color is not None:
         it.setForeground(color)
@@ -209,6 +226,8 @@ class PVListEditor(QDialog):
         self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["Device / signal", "PV", "Suggested group"])
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.tree.setSortingEnabled(True)                  # click a header to sort devices / signals
+        self.tree.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemDoubleClicked.connect(lambda *_: self._add_selected())
         lv.addWidget(self.tree, 1)
@@ -249,6 +268,10 @@ class PVListEditor(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         h = self.table.horizontalHeader()
+        h.setSectionsClickable(True)
+        h.setToolTip("Click a header to sort the list (the new order is what gets saved)")
+        h.sectionClicked.connect(self._sort_table)
+        self._sort_col, self._sort_order = -1, Qt.SortOrder.AscendingOrder
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         h.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -317,6 +340,7 @@ class PVListEditor(QDialog):
         return {self.table.item(r, 3).text() for r in range(self.table.rowCount())}
 
     def _fill_tree(self, *_):
+        self.tree.setSortingEnabled(False)                 # no re-sort per inserted row
         self.tree.clear()
         text = self.search.text().strip().lower()
         gfilter = self.grp_filter.currentText()
@@ -339,6 +363,7 @@ class PVListEditor(QDialog):
                 child.setData(0, Qt.ItemDataRole.UserRole, c)
                 top.addChild(child)
             top.setExpanded(bool(text) or gfilter != "All groups")
+        self.tree.setSortingEnabled(True)                  # applies the header's current sort
 
     def _selected_candidates(self):
         out = []
@@ -461,6 +486,35 @@ class PVListEditor(QDialog):
 
     def _rows(self):
         return sorted({i.row() for i in self.table.selectedIndexes()})
+
+    def _sort_table(self, col: int):
+        """Sort the chosen list by a column (click again to reverse).  The table holds widgets, so
+        it is re-built in the new order; the saved list keeps that order."""
+        order = (Qt.SortOrder.DescendingOrder
+                 if self._sort_col == col and self._sort_order == Qt.SortOrder.AscendingOrder
+                 else Qt.SortOrder.AscendingOrder)
+        conn = {self.table.item(r, 3).text(): self.table.item(r, 4).text() for r in range(self.table.rowCount())
+                if self.table.item(r, 4) is not None}
+        entries = self.entries()
+        gidx = {g: i for i, g in enumerate(self._groups)}
+        keys = {
+            0: lambda e: (not e["restore"], e["label"].lower()),                   # restore on first
+            1: lambda e: (gidx.get(e["group"], 99), e["label"].lower()),           # in restore order
+            2: lambda e: e["label"].lower(),
+            3: lambda e: e["pv"].lower(),
+            4: lambda e: (conn.get(e["pv"], "") != "✓", conn.get(e["pv"], "") == "", e["pv"].lower()),
+        }
+        entries.sort(key=keys.get(col, keys[2]), reverse=(order == Qt.SortOrder.DescendingOrder))
+        self.table.setRowCount(0)
+        for e in entries:
+            self._append(e)
+        for r in range(self.table.rowCount()):
+            t = conn.get(self.table.item(r, 3).text())
+            if t:
+                self.table.setItem(r, 4, _ro(t, _GREEN if t == "✓" else _RED, Qt.AlignmentFlag.AlignCenter))
+        self._sort_col, self._sort_order = col, order
+        self.table.horizontalHeader().setSortIndicator(col, order)
+        self.table.horizontalHeader().setSortIndicatorShown(True)
 
     def _remove(self):
         for r in reversed(self._rows()):
@@ -656,10 +710,11 @@ class SaveDialog(QDialog):
 class RestoreDialog(QDialog):
     """Shows exactly what will be written; writes only after the explicit confirmation."""
 
-    def __init__(self, snap, rows, backend, order, busy_check, parent=None):
+    def __init__(self, snap, rows, backend, order, busy_check, parent=None, preselect=None):
         super().__init__(parent)
         self.setWindowTitle(f"Restore '{snap.get('name', '')}'")
         self.resize(980, 600)
+        self._preselect = set(preselect) if preselect is not None else None   # None = every changed PV
         self._snap, self._rows, self._backend, self._order = snap, rows, backend, order
         self._busy_check = busy_check
         self._job = None
@@ -683,6 +738,23 @@ class RestoreDialog(QDialog):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         lay.addWidget(self.table, 1)
+        sel = QHBoxLayout()
+        sel.addWidget(QLabel("Select:"))
+        for text, pred in (("All", lambda r: True), ("None", lambda r: False)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _=False, p=pred: self._set_checks(p))
+            sel.addWidget(b)
+        sel.addSpacing(12)
+        sel.addWidget(QLabel("only group:"))
+        self.grp_pick = QComboBox()
+        self.grp_pick.addItems([g for g in order if any(r["group"] == g and r["restore"] for r in rows)])
+        sel.addWidget(self.grp_pick)
+        bg = QPushButton("Go")
+        bg.setToolTip("Tick only the PVs of this group")
+        bg.clicked.connect(lambda: self._set_checks(lambda r: r["group"] == self.grp_pick.currentText()))
+        sel.addWidget(bg)
+        sel.addStretch()
+        lay.addLayout(sel)
         self.chk_all = QCheckBox("Also show PVs that are already at the saved value or are not written back")
         self.chk_all.toggled.connect(self._fill)
         lay.addWidget(self.chk_all)
@@ -718,7 +790,7 @@ class RestoreDialog(QDialog):
             self.table.insertRow(i)
             if r["wanted"] and r["status"] == "differs":
                 chk = QCheckBox()
-                chk.setChecked(r["restore"])
+                chk.setChecked(r["pv"] in self._preselect if self._preselect is not None else r["restore"])
                 chk.toggled.connect(self._recount)
                 holder = QWidget()
                 hl = QHBoxLayout(holder)
@@ -734,6 +806,15 @@ class RestoreDialog(QDialog):
             self.table.setItem(i, 3, _ro(r["pv"]))
             self.table.setItem(i, 4, _ro(bs.format_value(r["current"], r["current_string"]), col))
             self.table.setItem(i, 5, _ro(bs.format_value(r["saved"], r["saved_string"]), col))
+        self._recount()
+
+    def _set_checks(self, pred):
+        for i, r in enumerate(self._shown):
+            holder = self.table.cellWidget(i, 0)
+            if holder is not None:
+                holder.findChild(QCheckBox).blockSignals(True)
+                holder.findChild(QCheckBox).setChecked(bool(pred(r)))
+                holder.findChild(QCheckBox).blockSignals(False)
         self._recount()
 
     def _selected(self):
@@ -910,6 +991,8 @@ class BeamlineSettingsTab(QWidget):
         self.snap_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.snap_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.snap_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.snap_table.setSortingEnabled(True)            # click a header to sort
+        self.snap_table.horizontalHeader().setSortIndicator(0, Qt.SortOrder.AscendingOrder)
         h = self.snap_table.horizontalHeader()
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         for c in (0, 1, 3, 4, 5):
@@ -928,6 +1011,11 @@ class BeamlineSettingsTab(QWidget):
         self.chk_diff = QCheckBox("Only differences")
         self.chk_diff.toggled.connect(self._fill_detail)
         row.addWidget(self.chk_diff)
+        self.btn_restore_sel = QPushButton("Restore selected PVs…")
+        self.btn_restore_sel.setToolTip("Select rows below (Ctrl/Shift-click), then restore only those PVs.\n"
+                                        "You still see the comparison and confirm before anything is written.")
+        self.btn_restore_sel.clicked.connect(self._restore_selected_pvs)
+        row.addWidget(self.btn_restore_sel)
         bc = QPushButton("Compare with live")
         bc.clicked.connect(self._compare_live)
         row.addWidget(bc)
@@ -936,6 +1024,10 @@ class BeamlineSettingsTab(QWidget):
         self.detail.setHorizontalHeaderLabels(["Group", "Label", "PV", "Saved", "Now", "Status"])
         self.detail.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.detail.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.detail.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.detail.setSortingEnabled(True)                # click a header to sort
+        self.detail.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)   # none yet
+        self.detail.itemSelectionChanged.connect(self._enable)
         dh = self.detail.horizontalHeader()
         dh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         dh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -956,6 +1048,7 @@ class BeamlineSettingsTab(QWidget):
         self.btn_refresh.setEnabled(self.profile_combo.count() > 0)
         for b in (self.btn_restore, self.btn_delete, self.btn_rename):
             b.setEnabled(ok and has_sel)
+        self.btn_restore_sel.setEnabled(ok and has_sel and bool(self._detail_selected_pvs()))
 
     def _say(self, text, color="#888888"):
         self.status.setText(f"<span style='color:{color}'>{text}</span>")
@@ -1038,26 +1131,38 @@ class BeamlineSettingsTab(QWidget):
 
     def _fill_snapshots(self, select_id=None):
         self.snap_table.blockSignals(True)
+        self.snap_table.setSortingEnabled(False)           # rows must not move while filling
         self.snap_table.setRowCount(0)
         for s in self._snaps:
             r = self.snap_table.rowCount()
             self.snap_table.insertRow(r)
             e = s.get("energy_keV")
-            first = _ro(f"{e:.4f}" if isinstance(e, (int, float)) else "—", align=Qt.AlignmentFlag.AlignRight
-                        | Qt.AlignmentFlag.AlignVCenter)
+            has_e = isinstance(e, (int, float))
+            first = _ro(f"{e:.4f}" if has_e else "—", align=Qt.AlignmentFlag.AlignRight
+                        | Qt.AlignmentFlag.AlignVCenter, key=float(e) if has_e else float("inf"))
             first.setData(Qt.ItemDataRole.UserRole, s["id"])
             self.snap_table.setItem(r, 0, first)
             n_un = s.get("n_unread", 0)
             self.snap_table.setItem(r, 1, _ro(s.get("name", "")))
             self.snap_table.setItem(r, 2, _ro(s.get("comment", "")))
-            self.snap_table.setItem(r, 3, _ro(_when(s.get("time"))))
+            self.snap_table.setItem(r, 3, _ro(_when(s.get("time")), key=float(s.get("time") or 0)))
             self.snap_table.setItem(r, 4, _ro(s.get("user", "")))
             self.snap_table.setItem(r, 5, _ro(f"{s.get('n_pv', 0)}" + (f" ({n_un} unread)" if n_un else ""),
-                                              _AMBER if n_un else None))
-            if select_id and s["id"] == select_id:
-                self.snap_table.selectRow(r)
+                                              _AMBER if n_un else None, key=int(s.get("n_pv", 0) or 0)))
+        self.snap_table.setSortingEnabled(True)            # re-applies the header's sort order
+        if select_id:
+            for r in range(self.snap_table.rowCount()):
+                if self.snap_table.item(r, 0).data(Qt.ItemDataRole.UserRole) == select_id:
+                    self.snap_table.selectRow(r)
+                    break
         self.snap_table.blockSignals(False)
         self._on_snapshot_selected()
+
+    def _detail_selected_pvs(self) -> set:
+        sel = self.detail.selectionModel()
+        if sel is None:
+            return set()
+        return {self.detail.item(i.row(), 2).text() for i in sel.selectedRows() if self.detail.item(i.row(), 2)}
 
     def _selected_id(self):
         rows = self.snap_table.selectionModel().selectedRows() if self.snap_table.selectionModel() else []
@@ -1109,7 +1214,9 @@ class BeamlineSettingsTab(QWidget):
         rows = sorted(self._rows, key=lambda r: order.index(r["group"]) if r["group"] in order else 99)
         if self.chk_diff.isChecked():
             rows = [r for r in rows if r["status"] != "same"]
+        self.detail.setSortingEnabled(False)
         self.detail.setRowCount(0)
+        _rank = {"differs": 0, "unreadable": 1, "not saved": 2, "same": 3}
         for r in rows:
             i = self.detail.rowCount()
             self.detail.insertRow(i)
@@ -1118,13 +1225,16 @@ class BeamlineSettingsTab(QWidget):
                 "unreadable": ("? no connection", _RED), "not saved": ("— not saved", _GREY)}[r["status"]]
             if r["status"] == "differs" and not r["wanted"]:
                 text, col = "≠ differs (not restored)", _GREY
-            self.detail.setItem(i, 0, _ro(r["group"]))
+            self.detail.setItem(i, 0, _ro(r["group"], key=order.index(r["group"]) if r["group"] in order else 99))
             self.detail.setItem(i, 1, _ro(r["label"]))
             self.detail.setItem(i, 2, _ro(r["pv"]))
-            self.detail.setItem(i, 3, _ro(bs.format_value(r["saved"], r["saved_string"])))
+            self.detail.setItem(i, 3, _ro(bs.format_value(r["saved"], r["saved_string"]),
+                                          key=r["saved"] if isinstance(r["saved"], (int, float)) else None))
             self.detail.setItem(i, 4, _ro(bs.format_value(r["current"], r["current_string"]),
-                                          col if r["status"] == "differs" else None))
-            self.detail.setItem(i, 5, _ro(text, col))
+                                          col if r["status"] == "differs" else None,
+                                          key=r["current"] if isinstance(r["current"], (int, float)) else None))
+            self.detail.setItem(i, 5, _ro(text, col, key=_rank.get(r["status"], 9)))
+        self.detail.setSortingEnabled(True)
 
     def _find_nearest(self):
         e = self.go_energy.value()
@@ -1245,7 +1355,14 @@ class BeamlineSettingsTab(QWidget):
         self._run(_capture, _done, failed=lambda m: (self._enable(), self._say(f"⚠ {m}", "#e05050")),
                   busy_text=f"Reading {len(entries)} PVs…")
 
-    def _restore(self):
+    def _restore_selected_pvs(self):
+        pvs = self._detail_selected_pvs()
+        if pvs:
+            self._restore(only=pvs)
+
+    def _restore(self, only=None):
+        """Restore the selected snapshot; ``only`` = set of PV names to pre-select (others stay listed
+        but unticked)."""
         sid = self._selected_id()
         if not sid or self._detail is None:
             return
@@ -1261,8 +1378,20 @@ class BeamlineSettingsTab(QWidget):
 
         def _done(cur):
             rows = bs.plan_restore(snap["pvs"], cur)
+            if only is not None:
+                chosen = [r for r in rows if r["pv"] in only]
+                todo = [r for r in chosen if r["restore"]]
+                skipped = len(chosen) - len(todo)
+                if not todo:
+                    self._say(f"Nothing to restore: the {len(chosen)} selected PV(s) are already at the saved "
+                              "value, cannot be read, or have Restore switched off.", "#e8a33d")
+                    return
+                if skipped:
+                    self._say(f"{skipped} of the {len(chosen)} selected PV(s) are not listed: already at the "
+                              "saved value or not restored.", "#e8a33d")
             dlg = RestoreDialog(snap, rows, self._backend,
-                                bs.group_order(snap["pvs"], self._cfg.get("groups")), self._busy_check, self)
+                                bs.group_order(snap["pvs"], self._cfg.get("groups")), self._busy_check, self,
+                                preselect=only)
             dlg.exec()
             if dlg.results is not None:
                 bad = [r for r in dlg.results if not r["ok"]]
