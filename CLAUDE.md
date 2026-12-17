@@ -222,7 +222,9 @@ in the log and therefore in the RE console widget.
   `_SortItem`/`_KEY`: energy, time and counts sort numerically, groups by restore order, status puts differences first; the user's sort survives a
   refresh). The editor's chosen-PV table holds widgets, so a header click re-builds it in the new order (`_sort_table`) and that order is what is
   saved. Restoring only some PVs: select rows in the detail table -> *Restore selected PVs…* (`_restore(only=...)`, others listed but unticked);
-  the restore dialog also has Select All / None / only-group.
+  the restore dialog also has Select All / None / only-group. The editor keeps the chosen list **ordered by group** (restore order): on open and after
+  every add / import / Apply group / New group / Groups… (`_group_sort`, a stable sort, so the order inside a group and new PVs at the end of their
+  group are kept); editing a row's group box directly does not move the row until the next such action.
 - **Save** = `capture_snapshot` (all PVs read together, energy from the energy PV, editable in the dialog). **Restore** = `plan_restore`
   (compare only) -> `RestoreDialog` (lists every PV that will change, per-row checkbox, explicit confirmation) -> `apply_restore`
   (groups sequentially in `group_order`, PVs of a group in parallel, `caput(wait=True)` then a read-back check; "stop after current

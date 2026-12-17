@@ -332,6 +332,7 @@ class PVListEditor(QDialog):
         for e in entries:
             self._append(e)
         self.energy_pv.setEditText(energy_pv or "")
+        self._group_sort()
         self._fill_tree()
         self._count()
 
@@ -376,6 +377,7 @@ class PVListEditor(QDialog):
     def _add_selected(self):
         for c in self._selected_candidates():
             self._append(c)
+        self._group_sort()
         self._fill_tree()
         self._count()
 
@@ -384,6 +386,7 @@ class PVListEditor(QDialog):
             top = self.tree.topLevelItem(i)
             for j in range(top.childCount()):
                 self._append(top.child(j).data(0, Qt.ItemDataRole.UserRole))
+        self._group_sort()
         self._fill_tree()
         self._count()
 
@@ -392,6 +395,7 @@ class PVListEditor(QDialog):
         if pv and pv not in self._chosen_pvs():
             self._append(bs.make_entry(pv))
             self.manual.clear()
+            self._group_sort()
             self._fill_tree()
             self._count()
 
@@ -442,6 +446,7 @@ class PVListEditor(QDialog):
         rows = bs.rename_groups([{"group": g} for g in self._row_groups()], mapping, deleted)
         self._groups = bs.normalize_groups(names)
         self._refresh_group_widgets([r["group"] for r in rows])
+        self._group_sort()
 
     def _new_group(self):
         name, ok = QInputDialog.getText(self, "New group", "Group name:")
@@ -454,6 +459,7 @@ class PVListEditor(QDialog):
         self.set_group.setCurrentText(name)
         for r in self._rows():
             self.table.cellWidget(r, 1).setCurrentText(name)
+        self._group_sort()
 
     def _append(self, e):
         if e["pv"] in self._chosen_pvs():
@@ -487,14 +493,48 @@ class PVListEditor(QDialog):
     def _rows(self):
         return sorted({i.row() for i in self.table.selectedIndexes()})
 
+    def _conn_marks(self) -> dict:
+        return {self.table.item(r, 3).text(): self.table.item(r, 4).text() for r in range(self.table.rowCount())
+                if self.table.item(r, 4) is not None and self.table.item(r, 4).text()}
+
+    def _rebuild(self, entries, conn=None, selected=None):
+        """Re-create the table rows in the given order, keeping the connection marks and selection."""
+        conn = conn if conn is not None else self._conn_marks()
+        selected = set(selected or ())
+        self.table.setRowCount(0)
+        for e in entries:
+            self._append(e)
+        for r in range(self.table.rowCount()):
+            pv = self.table.item(r, 3).text()
+            t = conn.get(pv)
+            if t:
+                self.table.setItem(r, 4, _ro(t, _GREEN if t == "✓" else _RED, Qt.AlignmentFlag.AlignCenter))
+        sm = self.table.selectionModel()
+        for r in range(self.table.rowCount()):
+            if self.table.item(r, 3).text() in selected:
+                sm.select(self.table.model().index(r, 0), sm.SelectionFlag.Select | sm.SelectionFlag.Rows)
+
+    def _selected_pvs(self) -> set:
+        return {self.table.item(r, 3).text() for r in self._rows()}
+
+    def _group_sort(self):
+        """Keep the list ordered by group, in the restore order.  Stable: the order inside a group
+        (and any sort the user applied within it) is kept; new PVs go to the end of their group."""
+        gidx = {g: i for i, g in enumerate(self._groups)}
+        entries = self.entries()
+        entries.sort(key=lambda e: gidx.get(e["group"], len(gidx)))
+        self._rebuild(entries, selected=self._selected_pvs())
+        self._sort_col, self._sort_order = 1, Qt.SortOrder.AscendingOrder
+        self.table.horizontalHeader().setSortIndicator(1, Qt.SortOrder.AscendingOrder)
+        self.table.horizontalHeader().setSortIndicatorShown(True)
+
     def _sort_table(self, col: int):
         """Sort the chosen list by a column (click again to reverse).  The table holds widgets, so
         it is re-built in the new order; the saved list keeps that order."""
         order = (Qt.SortOrder.DescendingOrder
                  if self._sort_col == col and self._sort_order == Qt.SortOrder.AscendingOrder
                  else Qt.SortOrder.AscendingOrder)
-        conn = {self.table.item(r, 3).text(): self.table.item(r, 4).text() for r in range(self.table.rowCount())
-                if self.table.item(r, 4) is not None}
+        conn = self._conn_marks()
         entries = self.entries()
         gidx = {g: i for i, g in enumerate(self._groups)}
         keys = {
@@ -505,13 +545,7 @@ class PVListEditor(QDialog):
             4: lambda e: (conn.get(e["pv"], "") != "✓", conn.get(e["pv"], "") == "", e["pv"].lower()),
         }
         entries.sort(key=keys.get(col, keys[2]), reverse=(order == Qt.SortOrder.DescendingOrder))
-        self.table.setRowCount(0)
-        for e in entries:
-            self._append(e)
-        for r in range(self.table.rowCount()):
-            t = conn.get(self.table.item(r, 3).text())
-            if t:
-                self.table.setItem(r, 4, _ro(t, _GREEN if t == "✓" else _RED, Qt.AlignmentFlag.AlignCenter))
+        self._rebuild(entries, conn, self._selected_pvs())
         self._sort_col, self._sort_order = col, order
         self.table.horizontalHeader().setSortIndicator(col, order)
         self.table.horizontalHeader().setSortIndicatorShown(True)
@@ -532,17 +566,13 @@ class PVListEditor(QDialog):
         order = list(range(len(entries)))
         for r in (rows if d < 0 else reversed(rows)):
             order[r], order[r + d] = order[r + d], order[r]
-        self.table.setRowCount(0)
-        for i in order:
-            self._append(entries[i])
-        self.table.clearSelection()
-        for r in rows:
-            self.table.selectRow(r + d)
+        self._rebuild([entries[i] for i in order], selected={entries[i]["pv"] for i in rows})
 
     def _apply_group(self):
         g = self.set_group.currentText().strip() or "Other"
         for r in self._rows():
             self.table.cellWidget(r, 1).setCurrentText(g)
+        self._group_sort()
 
     def _toggle_restore(self):
         rows = self._rows()
@@ -597,6 +627,7 @@ class PVListEditor(QDialog):
         self._count()
         self.energy_pv.setEditText(cfg.get("energy_pv") or "")
         self._refresh_group_widgets()
+        self._group_sort()
 
     def _export(self):
         path, _ = QFileDialog.getSaveFileName(
