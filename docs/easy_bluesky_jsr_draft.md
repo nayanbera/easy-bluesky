@@ -8,20 +8,26 @@
 
 ## Abstract
 
-The Bluesky ecosystem provides a powerful and flexible framework for data acquisition at
-synchrotron beamlines, but its command-line and Python-scripting interface presents a
-significant barrier to researchers without programming experience. We present EasyBluesky,
-an open-source, cross-platform desktop application that exposes the full capability of the
-Bluesky queue-server through an intuitive graphical user interface. EasyBluesky manages
-the complete lifecycle of the remote RunEngine Manager — from SSH-based start-up and
-environment control to experiment logging and live data visualization — without requiring
-the user to interact with a terminal or a jupyter notebook. A simulation mode allows plan development and testing
+The Bluesky ecosystem, together with the bluesky-queueserver that exposes its RunEngine
+over the network, offers a mature, community-tested framework for data acquisition at
+synchrotron beamlines. Many beamlines nevertheless continue to rely on SPEC or on
+in-house Python software, because the effort needed to learn, deploy and configure
+Bluesky before it pays off is considerable. We present EasyBluesky, an open-source,
+cross-platform desktop application that removes that initial effort while keeping the
+whole ecosystem underneath: a beamline can start acquiring data with Bluesky and the
+queue-server without first mastering either, and can move down to the underlying
+ophyd and bluesky code whenever its needs go beyond what the application provides.
+EasyBluesky manages the complete lifecycle of the remote RunEngine Manager — from
+SSH-based start-up and environment control to experiment logging and live data
+visualisation — without requiring the user to interact with a terminal or a Jupyter
+notebook. A simulation mode allows plan development and testingA simulation mode allows plan development and testing
 against synthetic ophyd devices before committing to beamtime. For shared beamlines, a
 multi-client safety layer provides operator locking, real-time client visibility, and
 status disambiguation when multiple workstations share the same queue-server. Experiment
 Safety Assessment Form (ESAF) integration automates folder creation and injects proposal
-metadata into every plan. An integrated Visual Plan Composer assembles measurement
-sequences from graphical building blocks without requiring the user to write Python. Every
+metadata into every plan. An integrated Scratch-style Blockly Composer assembles measurement
+sequences from graphical building blocks and generates the corresponding Python plan,
+so that complex scans can be built without writing code. Every
 plan is stamped with experiment, sample and proposal metadata at queue time, and safeguards
 prevent re-queued or carried-over plans from writing into the wrong experiment or with the
 wrong sample. Run documents are stored in MongoDB together with an automatic *baseline*
@@ -32,12 +38,15 @@ reads it. A Live Viewer displays scan data and peak statistics in real time as b
 documents arrive over ZMQ; for two-dimensional scans it renders a colour-mapped intensity
 map with adjustable histogram LUT and supports direct motor moves by double-clicking a
 pixel. An interactive curve-fitting module with per-dataset parameter memory supports
-rapid analysis within the same interface used for data collection. A dedicated MCA Viewer supports multi-channel
+rapid analysis within the same interface used for data collection. Two detector viewers
+complete the acquisition workflow: an Area Detector Viewer streams images from EPICS
+areaDetector IOCs over PVAccess, with acquisition control, hardware ROI and live ROI
+statistics, and a dedicated MCA Viewer supports multi-channel
 analyser detectors with ROI-based channel browsing, real-time EPICS CA readback, and
 automated Fe-55 energy calibration by fitting Mn Kα/Kβ Gaussian peaks. EasyBluesky is
 implemented in Python using PyQt6 or PySide6 (via the qtpy compatibility layer) and
 communicates with the queue-server via ZMQ. It is freely available at
-https://github.com/nayanbera/easy-bluesky under the BSD-3-Clause licence.
+https://github.com/nayanbera/easy-bluesky under the GPL-3.0-or-later licence.
 
 **Keywords:** beamline control, data acquisition, Bluesky, graphical user interface,
 Python, queue-server, synchrotron, EPICS
@@ -55,75 +64,72 @@ The bluesky-queueserver extension (Caswell *et al.*, 2021) further decouples the
 from the user interface, exposing it over a ZMQ network interface that permits remote
 control from any machine on the network.
 
-Despite this technical maturity, adopting Bluesky and operating it day to day demands
-skills that most of the people at a beamline do not have, and the two main groups of people
-who work there lack them for different reasons.
+The strength of this ecosystem lies as much in how it is built and maintained as in what
+it does. Bluesky is developed and used by many facilities, so its RunEngine, its plan
+stubs and adaptive-scan building blocks, its callback mechanism and its document model
+have been exercised on far more instruments and failure modes than any single beamline
+could test. Ophyd gives every motor, detector and scaler the same interface, which makes
+plans portable between beamlines and lets new devices be added without touching plan code.
+Because acquisition emits self-describing documents, the same run can feed live plots,
+storage, analysis and provenance records without any of them being written into the
+acquisition code. Scan procedures are ordinary Python generators and can therefore be
+composed, tested, simulated and shared.
 
-**The beamline scientist** knows the instrument in depth: which motor drives which optical
-element, which EPICS records belong to which device, how detectors are triggered and
-what safe operating limits apply. This knowledge, however, has to be translated into
-software before Bluesky can use it. Every motor, scaler, shutter and area detector must be
-described as an ophyd device with the correct signal hierarchy, units, and configuration;
-scan procedures must be written as Python generator plans with correct staging and cleanup
-(for example, restoring an exposure time after an aborted scan); the queue-server, its
-permission files and its start-up scripts must be deployed, started on the right host and
-restarted after every change; and metadata, folder layouts and storage back-ends must be
-configured so that data end up in a consistent, retrievable form. Beamline scientists are
-typically experts in physics, chemistry or instrumentation rather than in software
-engineering, and the effort of building and maintaining this infrastructure competes
-directly with the time available to run and improve the beamline. Where it is neglected,
-the beamline continues to rely on ad hoc scripts and macros that are hard to share,
-reproduce or hand over.
+The bluesky-queueserver adds the features that turn this engine into something that can be
+operated by several people on a shared instrument, and the present work would not have
+been possible without it. The RunEngine runs in its own worker process, so a client can
+disconnect, crash or move to another computer while a scan continues. The server provides
+a documented ZMQ control API for queue editing and execution (start, pause, resume, stop,
+abort and halt), a persistent queue and run history, opening, closing and reloading of the
+RunEngine worker environment, an optional key-based lock that can restrict changes to the
+environment or the queue to the holder of the key, a
+loop mode that repeats the queue, and a stream of console output and run documents that
+any number of clients can subscribe to. It also lists, in machine-readable form, the plans
+and devices a given user group is allowed to use, together with the typed parameters of each
+plan. These properties are what make a graphical client practical. EasyBluesky contains no
+RunEngine logic of its own: everything it does at the beamline goes through the queue-server
+API, which is why it can be tested, simulated and upgraded independently of the acquisition
+code.
 
-**The beamline user** — the researcher who arrives with samples for a few days of allocated
-beam time — faces the opposite problem. Users are domain experts, such as chemists,
-biologists and materials scientists, with at best limited knowledge of the beamline
-hardware: motor names, device hierarchies and detector settings are unfamiliar, a
-mistyped argument can move the wrong axis or leave a detector in a state that spoils
-subsequent measurements, and the Python and command-line environment in which Bluesky is
-normally operated is an additional obstacle on top of a short and expensive allocation of
-beam time. Users nevertheless need to define scans, queue them for several samples,
-follow progress, check that the data are sensible, and leave with data that are
-unambiguously attributed to the right sample, proposal and safety form. Today this either
-makes users depend on beamline staff for every change of plan, or exposes the instrument
-to errors by operators who cannot see what the software is about to do.
+Despite these strengths, adoption has been slower than the quality of the software would
+suggest. In our experience, many beamlines still run SPEC or in-house software written
+in Python on top of pyepics. This is a rational choice, not a failure of expertise: such
+systems work, the staff know them, and moving to Bluesky requires a significant
+investment before any benefit is seen. Every motor, scaler, shutter and area detector must
+be described as an ophyd device with the correct signal hierarchy and configuration;
+scan procedures have to be written as generator plans with correct staging and cleanup;
+the queue-server, its permission files and its start-up scripts must be deployed, started
+on the right host and restarted after every change; and metadata, folder layouts and
+storage back-ends have to be configured before data end up in a consistent, retrievable
+form. Each of these steps is reasonable on its own, but together they form a long
+learning curve that has to be climbed before the first scan can be taken with the new
+system, and a beamline with limited staff time may reasonably decide not to start.
 
-A further gap, common to both groups, is data visualisation. Bluesky itself concentrates
-on acquisition and on emitting documents; it provides a basic live table and plotting
-callbacks for use inside an IPython session, but no integrated way to watch a scan evolve
-on a screen away from that session, to inspect peak positions and widths while the scan
-is still running, to overlay and fit earlier scans, to look at two-dimensional maps and
-act on them, or to browse the stored data of the whole experiment afterwards. Yet this
-feedback is indispensable: an alignment or a survey scan is only useful if the operator can
-judge it immediately and decide on the next move, and a measurement is only trustworthy if
-the state of the instrument at the time of the scan can be checked later. In practice
-beamlines therefore assemble separate tools for control, live plotting, data browsing and
-bookkeeping, each with its own configuration and learning curve.
+Writing one's own control software is attractive to anyone with a Python background, and
+the authors followed this route with a pyepics-based application before turning to Bluesky.
+It gives quick results and complete freedom. The cost appears later: every new device, scan
+type, data format and display must be written and kept working by the same one or two
+people, the software is difficult to hand over, and its quality depends on how much time
+its author can spare. A community-maintained and widely tested stack removes most of this
+burden, but only for those who can first get onto it. EasyBluesky was written to remove
+that obstacle.
 
-Several graphical tools for Bluesky exist, including the Bluesky Widgets library and
-PyDM-based displays used at individual beamlines, but these are typically tightly coupled
-to specific facility configurations and require significant local customisation before
-deployment. A general-purpose, self-contained application that covers the whole chain —
-from starting the queue-server and describing the hardware, through composing, queueing
-and monitoring plans and on-the-fly visualisation, to the storage, review and export of
-data — and that can be installed by an end user and pointed at any Bluesky queue-server
-over SSH has not previously been available.
+The aim is to take away the initial learning curve, not the ecosystem. A beamline should be
+able to start using the strengths of Bluesky and the queue-server — a tested run engine, a
+standard data model, a remote and multi-client architecture — without first having to
+learn how they work, and to learn the details progressively, when the beamline needs
+something the application does not provide. For this reason EasyBluesky is built as a layer
+on top of Bluesky, not as a substitute for it. The device and plan files it edits and
+uploads are ordinary ophyd and bluesky Python; the plans it generates from graphical
+blocks are ordinary generator plans that can be read, edited and reused; the data it
+records are standard Bluesky documents, stored in MongoDB and readable through the usual tools; and anything that can be done with the
+queue-server directly remains possible alongside it. The graphical interface covers the
+everyday work of operating a beamline, and the underlying tools stay available for
+everything else (Fig. 1).
 
-Here we describe EasyBluesky (version 0.2.0), a PyQt6/PySide6 desktop application that
-provides this in a single package. For beamline scientists it manages the remote
-RunEngine Manager lifecycle without a terminal, edits and uploads device and plan files,
-generates a simulated copy of the real hardware for developing and testing plans before
-beam time, and records experiment, sample and proposal metadata consistently. For users it
-offers a form- and block-based way to define and queue scans without writing code, a live
-device monitor, safeguards against mis-filed or mis-attributed data, and the same
-interface for acquisition, real-time visualisation, analysis and export. For both it
-provides live one- and two-dimensional plots with on-the-fly peak statistics, a data
-browser with curve fitting, and a portable HDF5 export with an offline viewer.
-EasyBluesky targets the common scenario in which an experimenter works at a local
-workstation — or carries their own laptop — while the RunEngine executes on dedicated
-beamline hardware. The application has been developed and deployed at the ASWAXS beamline
-[*your beamline details*] and is made available as open-source software for adoption at
-other facilities.
+![Figure 1](figures/fig_overview.png)
+
+**Figure 1.** EasyBluesky as a layer on top of the Bluesky ecosystem. Left: the existing, community-maintained parts that EasyBluesky connects to — the bluesky-queueserver, the Bluesky RunEngine and plans, the event-model documents, MongoDB as a storage back-end, databroker or Tiled as readers, ophyd devices and the EPICS control system — with grey arrows showing how they relate to one another. Centre: EasyBluesky, a single desktop client with no RunEngine logic of its own; the blue arrows show how it reaches each ecosystem part (ZMQ, SSH and SFTP, pymongo, Channel Access and PVAccess). Right: what EasyBluesky adds on top — the Plan Builder, the Live Viewer, the Area Detector and MCA viewers (added as extensions), the MongoDB and HDF5 browser with curve fitting, the simulation mode and the safety layer.
 
 ---
 
@@ -133,14 +139,14 @@ other facilities.
 
 EasyBluesky follows a client–server architecture in which all hardware interaction occurs
 on any beamline computer in the network and the graphical application runs locally on the
-experimenter's workstation (Fig. 1) in the same network. The design separates concerns across four
+experimenter's workstation (Fig. 2) in the same network. The design separates concerns across four
 communication channels: ZMQ sockets for queue-server control and status polling, SSH for
 process lifecycle management and log streaming, EPICS Channel Access (CA) for
 direct, low-latency device readback, and MongoDB for run storage and browsing.
 
-![Figure 1](figures/fig1_architecture.png)
+![Figure 2](figures/fig1_architecture.png)
 
-**Figure 1.** Architecture of the EasyBluesky client–server system. The desktop application runs on the experimenter's local workstation (Mac or PC) and communicates with the bluesky-queueserver running on a dedicated beamline Linux computer via four independent channels. (i) ZMQ REQ/REP sockets (control port 60615, info port 60625) are used by the `ZMQWorker` poll thread for queue operations and 1 Hz status polling; a separate ZMQ SUB socket on the document port feeds the Live Viewer with run documents in real time. (ii) SSH (Paramiko, key-pair only) is used by a persistent `_SSHLogTailer` thread to stream the RE Manager log via `tail -f`, and by explicit commands for lifecycle operations (start, stop, restart) and SFTP upload of the startup script, permissions file, and devices file. (iii) EPICS Channel Access (CA) subscriptions are established directly from the local machine to the beamline control system, bypassing the queue-server entirely for low-latency, sub-millisecond device readback. PV names are fetched once per environment open via `function_execute`. (iv) MongoDB (pymongo, default port 27017; the host is configurable per profile) holds every run document written by the RunEngine, including the baseline stream, and is queried directly by the MongoDB Browser and HDF5 export; a per-run JSONL backup is kept in the experiment directory on the beamline computer. For shared-beamline deployments, an operator lock file and client heartbeat files are maintained on the remote machine via the SSH channel; active TCP connections to the ZMQ ports are additionally queried via `ss -tn` to provide a second, independent view of the connected-client count. All blocking operations (pymongo queries, HDF5 export, PV name retrieval, SFTP upload) run in `QThread` worker objects; the Qt main thread handles only widget updates and user actions.
+**Figure 2.** Architecture of the EasyBluesky client–server system. The desktop application runs on the experimenter's local workstation (Mac or PC) and communicates with the bluesky-queueserver running on a dedicated beamline Linux computer via four independent channels. (i) ZMQ REQ/REP sockets (control port 60615, info port 60625) are used by the `ZMQWorker` poll thread for queue operations and 1 Hz status polling; a separate ZMQ SUB socket on the document port feeds the Live Viewer with run documents in real time. (ii) SSH (Paramiko, key-pair only) is used by a persistent `_SSHLogTailer` thread to stream the RE Manager log via `tail -f`, and by explicit commands for lifecycle operations (start, stop, restart) and SFTP upload of the startup script, permissions file, and devices file. (iii) EPICS Channel Access (CA) subscriptions are established directly from the local machine to the beamline control system, bypassing the queue-server entirely for low-latency, sub-millisecond device readback. PV names are fetched once per environment open via `function_execute`. (iv) MongoDB (pymongo, default port 27017; the host is configurable per profile) holds every run document written by the RunEngine, including the baseline stream, and is queried directly by the MongoDB Browser and HDF5 export; a per-run JSONL backup is kept in the experiment directory on the beamline computer. For shared-beamline deployments, an operator lock file and client heartbeat files are maintained on the remote machine via the SSH channel; active TCP connections to the ZMQ ports are additionally queried via `ss -tn` to provide a second, independent view of the connected-client count. All blocking operations (pymongo queries, HDF5 export, PV name retrieval, SFTP upload) run in `QThread` worker objects; the Qt main thread handles only widget updates and user actions.
 
 **ZMQ layer.** The background `ZMQWorker` thread polls the bluesky-queueserver at
 approximately 1 Hz using REQ/REP messages to the control port (default 60615) and reads
@@ -160,7 +166,7 @@ channel and runs `tail -n 50 -f <log_file>` on the remote machine, streaming RE 
 stdout into the RE Console widget. The channel requests a pseudo-terminal (PTY) so that
 the remote sshd sends SIGHUP to the `tail` process if the connection closes abruptly,
 preventing orphaned processes. On each RunEngine Manager restart, EasyBluesky uploads the
-startup script (`re_startup_mongo.py`) and YAML permission files via SFTP before starting
+startup script (`re_startup_mongo.py`), its shared helper module and YAML permission files via SFTP before starting
 the new process, ensuring the remote always runs the current version without manual file
 transfer. Stop and start use separate SSH `exec_command` channels to avoid the stop
 channel being terminated by `pkill` matching its own command line.
@@ -171,20 +177,22 @@ RunEngine environment once per environment open via `function_execute`; the resu
 is fingerprinted so that CA subscriptions are only rebuilt when the device set genuinely
 changes, avoiding unnecessary reconnections after a ZMQ reconnect. Callbacks from the
 pyepics CA thread are forwarded to the Qt main thread via queued signals and coalesced in
-a 100 ms flush timer, ensuring rapid PV changes produce a single tree repaint rather than
+a 200 ms flush timer, ensuring rapid PV changes produce a single tree repaint rather than
 per-callback redraws.
 
-**Data storage.** The startup script registers a RunEngine preprocessor and three
-subscriptions. The preprocessor (bluesky's `baseline_wrapper`) adds a `baseline` stream
-holding the values of all connected positioners at the start and end of every run (Section 3.2).
+**Data storage.** The startup script registers two RunEngine preprocessors and three
+subscriptions. The first (bluesky's `baseline_wrapper`) adds a `baseline` stream
+holding the values of all connected positioners at the start and end of every run (Section 3.2);
+the second resolves stale scan numbers when a run opens (Section 3.2).
 A MongoDB writer stores every document generically in collections named after the bluesky
 document types. A `RunRouter`-based JSONL writer additionally keeps a per-run backup file
 in the experiment directory on the RE machine; it is a quiet safety net that also serves
 profiles without a MongoDB instance and is never read by the client during normal
 operation. A third, ZMQ PUB subscription on a configurable document port feeds the Live
 Viewer. The client application itself writes no run files. The application maintains only
-a lightweight `plans_log.jsonl` index on the client machine, recording plan name,
-parameters, run UID, and scan number for every completed run in the active experiment;
+lightweight bookkeeping files in the experiment folder: a `plans_log.jsonl` index recording
+plan name, parameters, run UID and scan number for every completed run, and a reservation
+file of the scan numbers handed out at queue time (Section 3.2);
 portable copies of the data are produced on demand by HDF5 export (Section 3.2).
 
 **Thread model summary.**
@@ -219,20 +227,26 @@ single-instance-per-profile operation.
 
 ### 2.3 RunEngine Manager Lifecycle
 
-EasyBluesky provides full lifecycle control of the remote queue-server process without
-requiring the user to open a terminal. The restart sequence proceeds as follows: (1) an
-SSH channel kills the existing process via its PID file and `pkill -f start-re-manager`;
-(2) a two-second pause allows the process to exit and release ports; (3) a fresh SSH
-channel writes a launcher shell script to `/tmp` via SFTP, exporting the selected devices
-file path as `EASY_BLUESKY_DEVICES_FILE`, and starts `start-re-manager` wrapped in
-`procServ` for automatic restart on crash. The startup script, devices file, and a
-generated simulation devices file (if present) are uploaded at step (3) so that any
-local edits propagate to the remote automatically.
+EasyBluesky provides full lifecycle control of the queue-server process without
+requiring the user to open a terminal. A restart proceeds in two SSH steps. First, the
+process that belongs to the selected profile is stopped: the `procServ` wrapper is killed
+through its PID file (and by its port pattern) so that it cannot respawn the manager, and
+the RE Manager is then terminated by finding the process bound to the profile's ZMQ
+control port, with a forced kill if it survives; the document port is freed as well.
+Because processes are identified by port, several profiles can run on one host without
+affecting each other. After a two-second pause for the ports to be released, a fresh SSH
+channel starts the manager from a launcher script written via SFTP, which exports the
+selected devices file path as `EASY_BLUESKY_DEVICES_FILE` and runs `start-re-manager`. The
+launcher runs under `procServ` (without automatic restart) when it is installed, which keeps
+the process alive after the SSH session ends, and under `nohup` and `setsid` otherwise. The
+startup script, its shared helper module, the permissions file, the devices file and, if
+present, the generated simulation devices file are uploaded before the start, so that
+local edits propagate to the remote without manual file transfer.
 
 The RE console output is streamed to the interface via `tail -f` over SSH and displayed
 in a live console widget (Section 2.1), giving experimenters the same visibility they would have
-at a terminal without requiring direct shell access. The `BestEffortCallback` subscriber
-in the startup script prints a live scan table to the RE Manager log at each data point,
+at a terminal without requiring direct shell access. A `RunRouter`-based live-table callback
+in the startup script prints a scan table to the RE Manager log at each data point,
 making per-point progress visible in the console widget during running scans.
 
 ---
@@ -241,15 +255,24 @@ making per-point progress visible in the console widget during running scans.
 
 ### 3.1 Queue Management
 
-Queue management is integrated into the Experiments tab (Fig. 2b) alongside experiment
+Queue management is integrated into the Experiments tab (Fig. 3a) alongside experiment
 logging, eliminating the need to switch tabs between adding plans and reviewing scan
 history. Experimenters can add plans by selecting from the list of plans registered in the
 RunEngine environment, configure plan arguments through dynamically generated forms,
 reorder queue items by drag-and-drop, and remove or edit items at any time. A right-click
-context menu on any queued item provides Edit, Remove, Move to Top, and Move to Bottom
-actions. Double-clicking opens the plan editor with all previously entered arguments
-restored. Queue execution controls — Start, Pause, Resume, Abort, and Stop — are
-accessible directly in the same panel.
+context menu on any queued item provides Edit, Remove, Duplicate (to the start or end of
+the queue), and Move to Start and Move to End actions; editing, removal, duplication and
+moving are disabled while the loop is active. Double-clicking opens the plan editor with all previously entered arguments
+restored; accepting the edit updates the item in place and keeps its reserved scan
+number. Each queue row summarises the plan on a single line — detectors, motors with
+their range and number of points, and every other parameter that differs from the plan's
+declared default — and hovering over a row displays a table with all positional and
+keyword arguments and the injected metadata. Queue execution controls — Start, Pause, Resume, Abort, and Stop — are
+accessible directly in the same panel. A queue can be saved to a `.queue` file and loaded
+again, for example to repeat a measurement sequence for a new sample. Loaded plans are
+treated like newly added ones: the scan numbers and experiment fields stored in the file
+are replaced by the current experiment's, and the next free numbers are reserved in file
+order.
 
 The history section below the queue presents two sub-tabs. **Plans Log** is the
 default view and shows all completed scans for the active experiment, derived from the
@@ -267,10 +290,31 @@ The **Auto-start** checkbox causes EasyBluesky to start the queue automatically 
 as the first plan is added, provided the RunEngine is idle and the environment is open —
 useful during unattended operation. The **Loop** control uses the queue-server's native loop mode, so each completed plan is
 moved to the back of the queue by the server itself; the cycle count is finite or infinite,
-completed plans receive fresh sequential scan numbers, and the queue progress bar reports
-the current cycle. **Skip**, **Stop Queue** and **Ignore Failures** allow the current plan
-to be dropped, the queue to halt after the running plan, or execution to continue past a
-failed plan, respectively.
+and the queue progress bar reports the current cycle. Because the server re-queues a plan
+the moment it finishes, a client that waits for the last plan to finish before ending the
+loop would see one extra scan start. EasyBluesky therefore counts the runs that have
+started and finished from the ZMQ start and stop documents, which arrive without the delay
+of the queue history, and switches the loop off as soon as the finished, running and
+already queued plans add up to the requested number of cycles; the queue then drains
+without further re-queuing. A loop that is interrupted (Stop Queue, Abort, or a failed
+plan) resumes with its count when the queue is started again. Every execution of a
+looped plan receives a fresh scan number (Section 3.2). **Skip**, **Stop Queue** and
+**Ignore Failures** allow the current plan to be dropped, the queue to halt after the
+running plan, or execution to continue past a failed plan, respectively.
+
+<!-- IMAGE: figures/fig2_experiments.png — assemble from fig2_panels/a_main.png and f_esaf.png -->
+**Figure 3.** The Experiments tab. *(a)* Main window. The persistent RE control bar (top)
+shows the RunEngine state chip (IDLE, RUNNING, PAUSED, BUSY or BUSY (ext)), the
+environment state, the active connection profile, the connected-clients chip (green for a
+sole operator, amber when the queue-server is shared) and the operator-lock chip. The left
+panel holds the active experiment, sample fields and the history sub-tabs (Plans Log and
+RE History); the central panel holds the plan queue with its execution controls (Start,
+Pause, Resume, Skip, Stop Queue, Abort), the Auto-start, Loop and Ignore-failures options
+and the RE console; the right panel holds the Live Viewer, shown here after a completed
+`rel_scan`. Each queued plan carries its pre-assigned scan number (#N) and a one-line
+parameter summary. *(b)* ESAF picker dialog with the technique filter, the client-side
+regular-expression search field and the selected ESAF record (PI, proposal title, user
+list); Launch creates the experiment folder and registers the metadata (Section 3.7).
 
 ### 3.2 Experiment and Data Management
 
@@ -286,16 +330,30 @@ log; a regex fallback is used when the log is empty. Multiple runs can be select
 simultaneously for overlay plotting, with automatic detection of common X and Y fields.
 Auto-plotting triggers without button presses when the selection or axis choices change.
 
-Scan numbers are assigned at queue time rather than execution time: each plan's `md["scan_num"]`
-is set from a counter that advances monotonically with the queue, so HDF5 filenames,
-MongoDB records, and the plans log are always consistent even if plans are reordered or
-removed before running. The current counter value is displayed as a **Next scan: #N**
-label in the Plan Log header and updates on every queue change. The counter is derived
-fresh on each addition from three live sources: completed scans in `plans_log.jsonl`,
-scan numbers embedded in plans currently held in the queue, and an in-session reservation
-table for plans added within the current poll interval. Plans removed from the queue before
-running do not consume a scan number: because no permanent reservation file is consulted,
-the counter retracts to the true next available value on the following queue update.
+Scan numbers are reserved at queue time: each plan's `md["scan_num"]` is set from a counter
+that advances monotonically, so the queue shows the number a plan will carry and the HDF5
+filenames, MongoDB records and the plans log agree. The current value is displayed as a
+**Next scan: #N** label in the Plan Log header. The counter is derived on each addition from
+the completed scans in `plans_log.jsonl`, an in-session counter, and a small reservation
+file (`queued_scans.jsonl`) in the shared experiment folder, so that two clients queuing
+into the same experiment never hand out the same number. A plan removed before it runs
+leaves an unused number, as an aborted scan does.
+
+A number reserved at queue time can become stale: the queue-server re-queues a plan from a
+loop, or puts an aborted plan back at the front of the queue, with the number it has already
+used. The number is therefore checked once more on the RE machine, when the run opens.
+The startup script records the number of every run it starts in the experiment folder
+(`scan_nums.jsonl`, alongside the per-run scan log); a RunEngine preprocessor compares the
+`scan_num` in each plan's `open_run` message with these records and, only if a finished run
+has already used it, replaces it with the next number above all used and reserved numbers
+and reserves that number as well. Reservations that have not been used are never altered,
+so plans executed in a different order from the one in which they were queued keep their
+numbers. The preprocessor acts only on runs queued by EasyBluesky, never raises, and can be
+disabled with an environment variable. A small helper module, uploaded with the startup
+script, offers the same check to plan files that need the final number before the run
+opens, for example to name a detector file. The Plans Log and the *Now running* banner take the
+number the run actually used from its start document, so a replaced number is shown
+consistently there; a plan that is still waiting shows the number reserved for it.
 
 The MongoDB Browser uses `plans_log.jsonl` as its authoritative scan-number source,
 matching each run by its bluesky UID rather than by row position. This ensures that the
@@ -308,7 +366,7 @@ directory, remote directory, sample name and description, ESAF fields, submittin
 scan number and a baseline switch, all assigned at queue time. Because queued plans execute
 later, possibly after the operator has changed experiment or sample, three safeguards
 prevent mis-filed data. (i) Re-queuing a plan from any history view (RE History, Plans Log,
-run-detail dialog, loop copy) discards the stored experiment paths, host and scan number
+run-detail dialog, loop copy), or loading a queue file, discards the stored experiment paths, host and scan number
 and replaces them with those of the active experiment. (ii) When the active experiment is
 switched while plans remain in the queue, the application asks whether the plans belonging
 to the previous experiment should be moved to the new one (paths, ESAF and DOI fields are
@@ -354,13 +412,13 @@ for the duration of each session, providing a permanent record alongside the run
 
 The Available Devices tab displays all devices registered in the RunEngine environment as
 a hierarchical tree, with columns for device class, current value, engineering units, and
-description (Fig. 2c). In real-beamline mode, values are updated in real time via EPICS
+description (Fig. 4). In real-beamline mode, values are updated in real time via EPICS
 Channel Access subscriptions using `DBR_CTRL` callbacks, which carry both value and
 engineering units in a single network message. Description fields are populated by an
 additional subscription to each record's `.DESC` field; field suffixes (e.g. `.RBV`) are
 stripped before appending `.DESC` so that `IOC:M1.RBV` correctly fetches `IOC:M1.DESC`
 rather than the invalid `IOC:M1.RBV.DESC`. Callbacks from the pyepics CA thread are
-forwarded to the Qt main thread via queued signals and coalesced in a 100 ms timer so
+forwarded to the Qt main thread via queued signals and coalesced in a 200 ms timer so
 that rapid PV changes produce a single tree repaint rather than per-update redraws.
 PV names are fetched from the live RunEngine environment via `function_execute` on each
 environment open; the device fingerprint is checked before rebuilding subscriptions so
@@ -373,9 +431,24 @@ inline tweak widget (◀ step ▶) for manual positioning without opening a sepa
 screen. Mouse-wheel events on the step spinbox are suppressed to prevent accidental motor
 moves during scrolling.
 
-In simulation mode (Section 3.4), the device tree polls the RunEngine environment at 2 Hz via
+In simulation mode (Section 3.4), the device tree can poll the RunEngine environment every 0.2 s (optional, via a checkbox) with
 `read_devices_status` and draws units and descriptions from the local cache. A search bar
 filters the tree by device name, class, or description in real time.
+
+Because every Channel Access subscription costs network traffic and GUI updates, the tab
+offers a **Live PV updates** checkbox: unchecking it closes all subscriptions at once, and
+they are re-established from the cached PV map when it is re-enabled, without another
+round trip to the RunEngine environment. The same suspension happens automatically, after
+a short grace period, when the tab is hidden. While paused the value cells are marked as
+such, and the tweak buttons refuse to step a motor until a fresh readback has arrived, so
+that a click can never start from a stale position.
+
+<!-- IMAGE: figures/fig3_devices.png — from fig2_panels/c_devices.png -->
+**Figure 4.** The Devices & Plans tab. The device tree lists every device registered in the
+RunEngine environment with its ophyd class, live value, engineering units and EPICS
+description; signals appear as sub-rows below each device. Motor devices carry an inline
+tweak widget (◀ step ▶). The search bar filters the tree by name, class or description,
+and the **Live PV updates** checkbox suspends all Channel Access subscriptions.
 
 ### 3.4 Simulation Mode
 
@@ -391,7 +464,7 @@ and for verifying complex multi-step sequences before committing to scarce beamt
 
 ### 3.5 Plan Development Environment
 
-An integrated code editor tab (Fig. 2d) provides syntax-highlighted editing of local plan
+An integrated code editor tab (Fig. 5a) provides syntax-highlighted editing of local plan
 files, with the ability to add and remove plan directories that are automatically uploaded
 to the remote RunEngine environment. Adding a directory triggers an automatic environment
 reload cycle (close → upload → reopen), so newly written plans become available without
@@ -399,18 +472,73 @@ manual intervention. A keyboard shortcut (Ctrl+/) toggles line comments, the edi
 supports standard undo/redo, and a floating Find / Replace bar (Ctrl+F / Ctrl+R) is
 available in all text panels including the RE Console.
 
-### 3.6 Visual Plan Composer
+Plan files are ordinary Bluesky plans; nothing in them is specific to EasyBluesky. A
+template supplied with the application gives a new plan author a starting point, as in the
+example below: the plan is a generator that passes `md` on to a standard plan from
+`bluesky.plans`, and the queue-server reads the typed parameters offered by the Plan
+Builder directly from its signature.
 
-The Visual Plan Composer (Fig. 2e) provides a drag-and-drop interface for assembling
-measurement sequences without writing Python code. Scan blocks are selected from a
-library that includes `rel_scan`, `grid_scan`, `list_scan`, `count`, `mv`, `sleep`, and
-custom energy-looping variants; each block exposes its arguments through typed form fields.
-Blocks can be reordered by drag-and-drop and nested to produce inner–outer motor
-combinations, enabling complex multi-dimensional scan patterns — for example, stepping an
-energy monochromator in an outer loop while running a spatial grid at each energy point —
-through point-and-click interaction. The Composer generates a complete Python plan
-definition that is displayed in the adjacent code editor and can be submitted to the queue
-directly, giving experienced users a starting point for further customisation.
+```python
+import bluesky.plans as bp
+from easy_bluesky_common import eb_plan
+
+@eb_plan
+def example_scan(detectors, motor, start: float, stop: float, num: int, md=None):
+    """Example plan using the standard metadata conventions."""
+    md = md or {}
+    file_suffix = f"_S_{md.get('scan_num', 0):04d}"   # final number, safe to use here
+    yield from bp.scan(detectors, motor, start, stop, num, md=md)
+```
+
+The scan number is handled outside the plan. The RunEngine preprocessor in the startup
+script corrects a stale number when the run opens, so a plan that simply forwards `md`
+needs nothing further; the `@eb_plan` decorator from the shared helper module resolves the
+number before the plan body runs, for plans that need it earlier, for example to name a
+detector file. If the helper module is not present on the RE machine, the plan still runs
+with the queued number unchanged.
+
+### 3.6 Blockly Composer
+
+The Plan Builder tab also hosts a Scratch-style block editor, the Blockly Composer
+(Fig. 5b), for assembling measurement sequences without writing Python. It is built on
+Google Blockly [*add reference*], bundled with the application so that it runs offline
+inside an embedded Qt WebEngine view; the block colours follow the application theme.
+Blocks are drawn from a toolbox organised in categories: motion (`mv`, `mvr`, and
+multi-motor moves), actions (set a device attribute, stage and unstage, trigger and read,
+sleep, and a container that wraps a manual run — `open_run` … `close_run` — around
+trigger-and-read steps), scans (`scan`, `grid_scan`, `count`), loops (including a
+*for each* loop over motor positions), the usual logic, maths, text, list and variable
+blocks, a Python category for expressions and code that has no block, and a **Run plan**
+block that calls any plan registered in the RunEngine environment. The parameter sockets of a *Run plan* block are generated from the plan
+specification returned by the RunEngine Manager, so its arguments are typed and
+validated; the specification is stored with the block, so saved workspaces reload without
+the plan list. Device drop-downs offer the devices loaded in the environment, and also
+the device-typed parameters of the plan being built, so that a block such as *stage* can
+act on every device in a `detectors` list.
+
+A **Statistics** container wraps one or more scan blocks in a `PeakStats` callback and
+exposes the centroid, centre of mass, maximum, minimum and FWHM as variables for later
+blocks; an optional guarded move to one of these positions allows a coarse scan to be
+followed automatically by a finer scan centred on the fitted peak. Scan blocks forward the
+queue-injected metadata (experiment directory, scan number) to the run, so a composed
+plan is indistinguishable in the database from a hand-written one.
+
+The Composer generates a complete Python plan definition that is shown in the code editor
+(Fig. 5a) and can be edited by experienced users. An **Add Plan** dialog uploads the
+generated code to the RunEngine environment for the current session, reloads the plan
+list, and queues the plan with the same metadata injection as any other plan. A live
+validator marks blocks with warning icons for devices that are not loaded or not movable,
+Statistics blocks whose *x* field does not match the scanned motor, orphaned statistic
+variables, mismatched loop variables and motors, and unplugged required plan parameters;
+the number of warnings is shown below the canvas. Workspaces are saved as `.ebplan`
+files, and files from an earlier classic block composer are converted on load.
+
+<!-- IMAGE: figures/fig4_plan_authoring.png — from fig2_panels/d_code_editor.png and e_blockly.png -->
+**Figure 5.** Plan authoring. *(a)* Code Editor with syntax highlighting, the Plan Files
+manager (local plan directories uploaded to the RunEngine environment) and the plan
+registered for the queue. *(b)* Blockly Composer showing a measurement sequence built from
+scan, loop and Statistics blocks; the generated Python plan is available in the code
+editor, and the status line below the canvas reports the number of validation warnings.
 
 ### 3.7 ESAF Integration
 
@@ -418,7 +546,7 @@ At facilities that issue beam time through structured proposal and safety system
 transcription of proposal metadata into every experiment introduces both effort and the
 risk of errors. EasyBluesky integrates with Experiment Safety Assessment Form (ESAF)
 databases via a bundled FastAPI REST server, local PDF parsing, or manual entry
-(Fig. 2f). Selecting an ESAF from the picker dialog automatically creates the experiment
+(Fig. 3b). Selecting an ESAF from the picker dialog automatically creates the experiment
 directory in a standard hierarchy (`<PI group>/<ESAF ID>_<date>/`) and registers PI name,
 proposal title, ESAF identifier, user list, and institution as metadata fields. These
 fields are injected into the `md` (metadata) dictionary of every plan added to the queue,
@@ -440,9 +568,15 @@ proposal system.
 Synchrotron beamlines are frequently shared between two or more operator workstations:
 for example, a beamline scientist's desktop running alongside an experimenter's laptop, or
 a Windows control-room terminal and a remote Mac session connected over a VPN. The
-bluesky-queueserver protocol does not itself restrict the number of simultaneous ZMQ
-clients, so concurrent operation is technically possible but introduces the risk of
-conflicting commands or ambiguous state.
+bluesky-queueserver does not restrict the number of simultaneous ZMQ clients, so concurrent
+operation is technically possible but introduces the risk of conflicting commands or
+ambiguous state. The server does offer an optional key-based lock on the environment and
+the queue; it is enforced by the server and needs a key to be distributed to every
+authorised user. EasyBluesky does not use it. Instead it provides an advisory,
+application-level mechanism that needs no shared secret and also shows who is connected;
+because it is advisory, it protects against accidental conflicts between EasyBluesky
+clients, not against other clients that talk to the server directly. Using the server's
+lock as the enforcement layer underneath the operator chip is a natural extension.
 
 EasyBluesky addresses this through a multi-layered safety mechanism. An **operator lock**
 file (`/tmp/.easy_bluesky_<profile>.operator`) is written to the remote machine on
@@ -489,16 +623,29 @@ debounce, signalling external activity without alarming the operator. Local task
 as **BUSY: \<task name\>** without delay. This distinction prevents the Start Queue button
 from being incorrectly disabled during sub-second device polls from a second client.
 
+**Plan provenance.** Plans can reach a shared RunEngine from several computers, and the
+queue-server's `script_upload` carries no information about the sender. EasyBluesky therefore
+tags every upload itself: the code it sends ends with a call, defined in the shared helper
+module, that records the plan names together with the host name, user, full source path and
+time of the upload. The records are kept in the worker and appended to a log file on the RE
+machine, so they survive a restart, and a function in the startup script returns them to every
+client. Plans defined in files on the RE machine report the file and its modification time
+(and the computer that saved it through the application). The Plans table in the Devices &
+Plans tab lists where and when each plan was uploaded, the tooltip and the plan dialog show
+the full record, and before an upload would replace plans that the client did not upload
+itself — those of another computer, plans from a file, or Bluesky library plans — the
+application lists them and asks for confirmation.
+
 ### 3.9 Integrated Curve Fitting
 
 The MongoDB Browser and HDF5 Viewer tabs (the latter being the former reading an exported file) provide an interactive curve-fitting module
 built on the lmfit library (Newville *et al.*, 2014). The fit dialog is non-modal and
 displays a live preview curve on the plot immediately when opened, updating in real time
 as parameters are adjusted. Five peak models (Gaussian, Lorentzian, Voigt, pseudo-Voigt,
-and split-Lorentzian), four step and interface models, and four polynomial background
+and super-Gaussian), four step and interface models, and four polynomial background
 terms can be combined freely; six minimisation algorithms are available. Multi-peak fits
 are supported through a peak-count spinbox that composes an *N*-component model with
-prefixed parameters and uses a `scipy.signal.find_peaks`-based initial guess.
+prefixed parameters and uses a `scipy.signal.find_peaks`-based initial guess (Fig. 6c).
 
 Fit parameters are remembered **per dataset**, keyed by the combination of run UIDs,
 stream name, and selected X and Y fields. Re-opening the fit dialog for a previously
@@ -514,7 +661,7 @@ derivative and log-Y transforms applied to the data, so they remain correctly al
 after the view is changed. Fitted parameters and curves can be exported to CSV or copied
 to the clipboard.
 
-### 3.10 Live Data Visualization
+### 3.10 Live Data Visualisation
 
 EasyBluesky includes a Live Viewer that renders scan data in real time as bluesky run
 documents arrive over a dedicated ZMQ PUB socket. The viewer subscribes independently of
@@ -522,21 +669,22 @@ the queue-server poll loop so that live updates continue without interfering wit
 operations or device monitoring.
 
 **1D scans.** Incoming event documents are accumulated into a buffer keyed by detector
-field name. Autodetection of the scan motor from the `hints` field of the `run_start`
+field name (Fig. 6a). Autodetection of the scan motor from the `hints` field of the `run_start`
 document selects the X axis without user configuration. The plot updates at each event;
 peak statistics (centroid, FWHM and centre of mass) and the corresponding marker lines
 are recomputed during the scan, with a short throttle, so the operator can judge peak
 position while the scan is still running; on receipt of a `stop` document the final curve
 is retained and can be interacted with using the standard pan/zoom tools. Non-primary
 streams such as the baseline are ignored for plotting. A crosshair readout follows the mouse cursor and
-displays the interpolated position and signal value. Double-clicking a point on the
-completed curve sends a motor-move command (`bps.mv`) to the queue-server, positioning
-the motor at the clicked X coordinate; this allows the operator to follow up a coarse
+displays the interpolated position and signal value. Double-clicking on the
+completed curve opens a small dialog that offers to move the scan motor (`bps.mv`, sent
+through the queue-server) to the clicked X coordinate, to the fitted centroid (yellow
+marker) or to the centre of mass (cyan marker); this allows the operator to follow up a coarse
 survey scan with a targeted measurement at a feature of interest without re-entering
 coordinates manually.
 
 **2D scans.** When a scan with two independent motors is detected, the Live Viewer
-switches automatically to a pixel-map display (Fig. 2g). Intensity values are mapped to
+switches automatically to a pixel-map display (Fig. 6b). Intensity values are mapped to
 colour using a continuously adjustable histogram LUT (lookup table): a miniature
 histogram of pixel intensities is displayed alongside the colour scale, and the mapping
 window is set by dragging directly on the histogram. An **equal aspect ratio** toggle
@@ -547,7 +695,7 @@ trace panel, and both panels can be open simultaneously for a two-detector scan.
 both motors to the clicked position, enabling point selection directly on the map without
 reading off motor coordinates.
 
-**Microfluidics centerline extraction.** A dedicated *Centerline* button in the 2D map
+**Microfluidics centreline extraction.** A dedicated *Centerline* button in the 2D map
 toolbar opens a non-modal `CenterlineDialog` for microfluidic channel analysis. The user
 draws a rectangular region of interest (ROI) on the map; the dialog fits a 1D Gaussian
 profile perpendicular to the channel axis at each pixel column within the ROI and extracts
@@ -557,9 +705,64 @@ profile is exported as a CSV file. This workflow replaces manual peak-position r
 is particularly useful for positioning microfluidic mixers and capillaries before a SAXS
 or WAXS acquisition sequence.
 
-### 3.11 MCA Viewer and Detector Calibration
+<!-- IMAGE: figures/fig5_live_data.png — from fig2_panels/ (1D live, g_map2d, curve-fit dialog) -->
+**Figure 6.** Live data and analysis. *(a)* The Live Viewer in 1D mode during a
+`rel_scan`: the detector signal is plotted against the scan motor as events arrive, with
+the centroid (yellow) and centre-of-mass (cyan) markers and the peak statistics in the
+plot title. *(b)* The 2D map mode for a two-motor scan with the histogram lookup table
+open; double-clicking a pixel offers to move both motors to that position. *(c)* The
+curve-fitting dialog with a fitted peak, the fit overlay on the data and the table of
+fitted parameters and their uncertainties.
 
-EasyBluesky includes a dedicated MCA (Multi-Channel Analyser) Viewer for fluorescence
+### 3.11 Area Detector Viewer
+
+The Area Detector (AD) Viewer is one of two extensions that EasyBluesky adds on top of
+the Bluesky ecosystem (Fig. 1) rather than a wrapper around an existing component: the
+RunEngine and queue-server are not involved in displaying or tuning a detector, so the
+viewer talks to the EPICS areaDetector IOC directly and works whether or not a plan is
+running.
+
+Two-dimensional detectors are inspected through a floating Area Detector (AD) Viewer
+(Fig. 7a) that streams images directly from an EPICS areaDetector IOC. A device is
+recognised as an area detector when its signal PV names contain the `cam1:` plugin
+prefix (or its ophyd class name contains *detector*); the viewer is opened from the
+context menu of that device in the Devices tab (*Open AD Viewer*, or *Configure AD
+Viewer…* to edit the PV names and the detector host). The image PV is derived from the
+device's PVAccess plugin (`Pva1:Image`), so no per-detector configuration is normally
+needed. Images are received over PVAccess by a background thread that owns the `p4p`
+client context; an optional detector-host setting routes the PVAccess search to a given
+unicast address for beamlines where the detector computer is on a different subnet. The
+GUI thread only stores the newest frame, and a display timer renders at most one frame
+per tick and discards any backlog, so a detector running faster than the display never
+makes the interface lag. A status line reports the frame number, image size, data type,
+raw intensity range, frame rate and rendering time.
+
+Acquisition is controlled from the viewer over Channel Access: **Acquire** and **Stop**
+buttons write the camera's `Acquire` PV, an image-mode drop-down is populated from the
+enumeration strings of the IOC, and exposure time and acquire period are edited in
+spin boxes. The display offers a logarithmic intensity scale (log(1 + *x*)), image
+transposition, a selectable colormap, automatic or manual intensity levels with a
+histogram control, a crosshair that reports the pixel coordinates and intensity under the
+cursor, and a bad-pixel mask that sets pixels above a user-defined threshold to zero for
+display. For Dectris detectors such as the Pilatus, the gap (−1) and dead-pixel (−2)
+sentinel values, which are delivered as large unsigned integers, are reinterpreted as
+signed numbers so that module gaps stay visible instead of saturating the colour scale.
+
+A draggable **ROI** overlay is synchronised with the detector's hardware ROI plugin:
+moving the overlay writes the ROI1 origin and size to the IOC, changes made on the IOC
+side move the overlay, and spin boxes allow exact editing. Enabling the ROI also enables
+the ROI1 and Stats1 plugin callbacks, and the total, net, mean, standard deviation,
+maximum and minimum of the ROI computed by the IOC are shown live beside the image; if
+the Stats1 plugin is unavailable the same quantities are computed locally from the
+displayed array. The ROI and statistics PVs are created only when the ROI is first
+enabled, so merely viewing an image generates no additional Channel Access search
+traffic. Display choices (colormap, log scale, transposition and mask) are stored per
+device and restored the next time the viewer is opened.
+
+### 3.12 MCA Viewer and Detector Calibration
+
+Like the AD Viewer, the MCA Viewer is an extension that talks to the EPICS layer
+directly (Channel Access) instead of going through the queue-server. EasyBluesky includes a dedicated MCA (Multi-Channel Analyser) Viewer (Fig. 7b) for fluorescence
 detectors and energy-dispersive sensors such as silicon drift detectors (SDD). The viewer
 connects to an EPICS MCA record via Channel Access using a user-configured PV prefix; the
 spectrum (counts vs. channel number) updates in real time via CA subscription and is
@@ -596,6 +799,14 @@ automatically to ASCII strings before display. Per-detector settings (PV prefix,
 offset, and HDF5 plugin prefix) are persisted in the EasyBluesky device settings JSON
 so that they are restored across sessions without reconfiguration.
 
+<!-- IMAGE: figures/fig6_detector_viewers.png — from fig2_panels/ (AD viewer, h_mca) -->
+**Figure 7.** Detector viewers. *(a)* Area Detector Viewer showing a live Pilatus 300K
+image over PVAccess, with the Acquire, Display, ROI and Bad Pixel Mask panels and the live
+ROI statistics computed by the IOC's Stats1 plugin. *(b)* MCA Viewer showing a live
+fluorescence spectrum with coloured ROI bands, the Fe-55 calibration panel after
+Auto-fit (fitted Gaussians and centroid lines in the ROI colours), and the HDF-file
+status panel.
+
 ---
 
 ## 4. Application at the ASWAXS Beamline
@@ -606,7 +817,7 @@ Ltd) controlled through an ophyd `EpicsAreaDetector` device. [*Add 2–3 sentenc
 describing a representative experiment — e.g. a SAXS or WAXS scan, number of plans in
 the queue, data volume — and include the scan data figure here.*]
 
-Fig. 3 shows a representative motor scan acquired through EasyBluesky.
+Fig. 8 shows a representative motor scan acquired through EasyBluesky.
 [*Describe the scan: sample, motor, range, step size, signal, and what the peak
 represents.*] The scan was defined and submitted to the queue entirely through the
 graphical interface without user interaction with a Python interpreter. The RunEngine
@@ -619,11 +830,14 @@ consistently below 200 ms.
 ## 5. Conclusions
 
 EasyBluesky provides a complete, self-contained graphical interface to the Bluesky
-queue-server that requires no Python knowledge to operate. By encapsulating SSH
+queue-server that does not require Python knowledge for day-to-day operation; users who
+want to write plans can do so in the integrated editor or the Blockly Composer. By encapsulating SSH
 connectivity, RunEngine lifecycle management, EPICS device monitoring, experiment logging,
-live data visualization, Visual Plan Composer, plan development, and detector calibration
-in a single desktop application, it substantially lowers the barrier to autonomous
-operation of Bluesky-controlled beamlines. The simulation mode enables beamtime
+live data visualisation, the Blockly Composer, plan development, and detector calibration
+in a single desktop application, it removes most of the initial learning curve that
+keeps beamlines from adopting Bluesky, while leaving the ecosystem itself — ophyd devices,
+generator plans, standard documents and the queue-server API — fully in place for the
+day the beamline needs more than the application provides. The simulation mode enables beamtime
 preparation on personal hardware and supports user training independent of beamline
 availability.
 
@@ -646,13 +860,23 @@ the need for a separate detector-control tool.
 Beyond single-user operation, EasyBluesky addresses the practical reality of shared
 beamline infrastructure through its multi-client safety layer. The combination of operator
 locking, live client-count display, and BUSY-state disambiguation makes concurrent ZMQ
-connections safe and transparent in a way that the queue-server protocol alone does not
-provide. ESAF integration reduces the manual overhead of experiment bookkeeping and ensures
+connections transparent and guard against accidental conflicts between EasyBluesky clients,
+complementing the optional key-based lock of the queue-server. ESAF integration reduces the manual overhead of experiment bookkeeping and ensures
 that proposal metadata is captured consistently in every run document. The Live Viewer provides
 real-time scan feedback in both 1D and 2D modes, with direct motor-move-on-click
 interaction that eliminates manual coordinate transcription between scans. The integrated
 curve-fitting module with per-dataset memory closes the analysis loop within the
 acquisition interface, reducing the time between scan completion and quantitative result.
+
+EasyBluesky does not remove the need for Bluesky expertise altogether. Describing new
+hardware as ophyd devices, writing new plans and customising the data pipeline still
+require Python and an understanding of the underlying tools. It is a bridge into the
+ecosystem, and we expect beamlines to learn those parts as the need arises. It also
+depends on the queue-server: the process separation, control API, plan introspection and
+permissions provided by bluesky-queueserver are what allow the application to be a thin
+client, and where the server's behaviour is insufficient — for example the stale scan
+number of a plan re-queued in loop mode — EasyBluesky adds the necessary safeguards on
+top, not in place, of it.
 
 EasyBluesky is open source, actively maintained, and designed to be deployable at any
 facility running bluesky-queueserver 0.0.25 or later. Although developed at the ASWAXS
@@ -672,37 +896,7 @@ documentation are available at https://github.com/nayanbera/easy-bluesky.
 
 ## Figure Captions
 
-**Figure 2.** EasyBluesky graphical interface. *(a)* Main application window showing the
-tab-based layout: Experiments, Plan Builder, Available Devices & Plans, Code Editor,
-RE Console, and Data Browser tabs are accessible from the top navigation bar. The
-persistent RE control bar at the top displays the current RunEngine state chip (IDLE,
-RUNNING, PAUSED, BUSY, or BUSY (ext)), environment state, and the connected-clients chip
-(green for sole operator, amber when sharing). *(b)* Experiments tab showing the three-panel
-layout: left panel with active experiment info, sample fields, and the history sub-tabs
-(Plans Log and RE History); middle panel with the plan queue (drag-and-drop reordering,
-right-click context menu), queue execution controls (Start, Pause, Resume, Abort, Stop),
-Auto-start and Loop controls, and RE console; right panel with the Live Viewer and data
-browser. The collapsible Details panel at the bottom of the history section shows the full
-JSON record for the selected queue item or history entry. Each queued plan displays its
-pre-assigned scan number (#N). *(c)* Available Devices tab displaying the live device tree
-with columns for device class, current value, engineering units, and EPICS description.
-Motor-type devices expose inline tweak controls (◀ step ▶) for manual positioning. The
-search bar above the tree filters entries by name, class, or description. *(d)* Code Editor
-tab with syntax-highlighted Python plan editing, Plan Files management (add/remove local
-plan directories), and the integrated plan builder for constructing queue items from
-registered plans without writing code. *(e)* Visual Plan Composer showing drag-and-drop
-scan blocks arranged into a multi-step sequence with inner and outer motor loops; the right
-panel shows the generated Python code. *(f)* ESAF picker dialog showing the technique
-filter dropdown, client-side regex search field, and the selected ESAF record with PI name,
-proposal title, and user list; clicking Launch creates the experiment folder and registers
-the metadata. *(g)* Live Viewer in 2D map mode showing a colour-mapped pixel-intensity
-display for a two-motor scan with the histogram LUT panel open; the crosshair readout and
-motor-move-on-click controls are shown active. *(h)* MCA Viewer showing the live
-fluorescence spectrum with ROI overlays, the Fe-55 calibration panel after Auto-fit
-(fitted Gaussian curves and centroid lines overlaid in ROI colours), and the HDF file info
-panel.
-
-**Figure 3.** Representative motor scan acquired using EasyBluesky at the ASWAXS
+**Figure 8.** Representative motor scan acquired using EasyBluesky at the ASWAXS
 beamline. [*Motor name*] was stepped through [*range and units*] in [*N*] steps; the
 signal recorded at each point was [*detector/channel*]. The peak at [*position and
 units*] corresponds to [*physical meaning — e.g. the rocking curve maximum, the

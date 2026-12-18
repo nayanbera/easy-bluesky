@@ -982,7 +982,7 @@ class BeamlineSettingsTab(QWidget):
         self.btn_restore = QPushButton("⟲  Restore selected…")
         self.btn_restore.setToolTip("Compare the selected snapshot with the beamline, then write it back "
                                     "after confirmation")
-        self.btn_restore.clicked.connect(self._restore)
+        self.btn_restore.clicked.connect(lambda *_: self._restore())
         self.btn_edit = QPushButton("✎  Edit PV list…")
         self.btn_edit.clicked.connect(self._edit_pvs)
         self.btn_copy = QPushButton("Copy list to profile…")
@@ -1394,6 +1394,8 @@ class BeamlineSettingsTab(QWidget):
     def _restore(self, only=None):
         """Restore the selected snapshot; ``only`` = set of PV names to pre-select (others stay listed
         but unticked)."""
+        if not isinstance(only, (set, frozenset, list, tuple)):
+            only = None                       # e.g. the bool 'checked' sent by a clicked signal
         sid = self._selected_id()
         if not sid or self._detail is None:
             return
